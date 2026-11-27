@@ -2,7 +2,9 @@ import json
 from pathlib import Path
 from typing import Any
 
-from pipeline.chunking.chunker import Chunker, ChunkingStrategy
+from sentence_transformers import SentenceTransformer
+
+from pipeline.chunking.chunker import Chunker, ChunkingStrategy, TokenSplitter
 from pipeline.data import QuestChunk
 
 
@@ -16,33 +18,21 @@ def _format_item_id(item: dict[str, Any]) -> str:
 
 
 class QuestChunkingStrategy(ChunkingStrategy):
-    """Chunking strategy for cleaned BetterQuesting JSON files."""
+    """Token-aware chunking strategy for cleaned BetterQuesting JSON files."""
 
-    def __init__(self, max_chars: int = 3000, overlap_chars: int = 300) -> None:
-        self.max_chars = max_chars
-        self.overlap_chars = overlap_chars
-
-    def _split_long_text(self, text: str, budget: int) -> list[str]:
-        """Split overly long quest descriptions while preserving word boundaries."""
-        if len(text) <= budget:
-            return [text]
-
-        chunks: list[str] = []
-        start = 0
-        step = max(1, budget - self.overlap_chars)
-        while start < len(text):
-            end = min(len(text), start + budget)
-            if end < len(text):
-                space_idx = text.rfind(" ", start, end)
-                if space_idx > start + budget // 2:
-                    end = space_idx
-            part = text[start:end].strip()
-            if part:
-                chunks.append(part)
-            if end >= len(text):
-                break
-            start = max(start + step, end - self.overlap_chars)
-        return chunks
+    def __init__(
+        self,
+        model: SentenceTransformer | str | None = None,
+        max_tokens: int | None = None,
+        overlap_tokens: int = 64,
+    ) -> None:
+        self.splitter = TokenSplitter(
+            model,
+            max_tokens=max_tokens,
+            overlap_tokens=overlap_tokens,
+        )
+        self.max_tokens = self.splitter.max_tokens
+        self.overlap_tokens = self.splitter.overlap_tokens
 
     @staticmethod
     def _extract_chapter(metadata: dict[str, Any]) -> str:
@@ -137,8 +127,8 @@ class QuestChunkingStrategy(ChunkingStrategy):
         if not full_body:
             full_body = quest_title
 
-        budget = max(200, self.max_chars - len(header) - 2)
-        text_parts = self._split_long_text(full_body, budget)
+        budget = self.splitter.content_budget(f"{header}\n")
+        text_parts = self.splitter.split_text(full_body, budget)
 
         return [
             QuestChunk(
@@ -158,17 +148,25 @@ class QuestChunkingStrategy(ChunkingStrategy):
 
 
 def main() -> None:
-    from config import load_config
+    from src.config import load_config
 
     cfg = load_config()
     source_dir = cfg.quests_enriched_dir if cfg.quests_enriched_dir.exists() else cfg.quests_clean_dir
-    chunker = Chunker(QuestChunkingStrategy())
+    strategy = QuestChunkingStrategy(
+        model=cfg.index.model_name,
+        overlap_tokens=cfg.index.overlap_tokens,
+    )
+    chunker = Chunker(strategy)
     chunks = chunker.chunk_directory(
         source_dir,
         glob_pattern="*.json",
         output_jsonl=cfg.chunks_dir / "quest_chunks.jsonl",
     )
-    print(f"Created {len(chunks)} quest chunks -> {cfg.chunks_dir / 'quest_chunks.jsonl'}")
+    print(
+        f"Created {len(chunks)} quest chunks "
+        f"(max_tokens={strategy.max_tokens}, overlap_tokens={strategy.overlap_tokens}) "
+        f"-> {cfg.chunks_dir / 'quest_chunks.jsonl'}"
+    )
 
 
 if __name__ == "__main__":

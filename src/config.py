@@ -29,6 +29,7 @@ class IndexConfig:
     device: str | None = None
     batch_size: int = 64
     normalize_embeddings: bool = True
+    overlap_tokens: int = 64
     chunk_files: list[str] = field(default_factory=lambda: ["wiki_chunks.jsonl", "quest_chunks.jsonl"])
 
 
@@ -104,6 +105,7 @@ def load_config(config_path: Path = DEFAULT_CONFIG_FILE) -> PipelineConfig:
         device=os.getenv("INDEX_DEVICE", index_cfg.get("device")),
         batch_size=int(os.getenv("INDEX_BATCH_SIZE", index_cfg.get("batch_size", IndexConfig.batch_size))),
         normalize_embeddings=bool(index_cfg.get("normalize_embeddings", IndexConfig.normalize_embeddings)),
+        overlap_tokens=int(os.getenv("INDEX_OVERLAP_TOKENS", index_cfg.get("overlap_tokens", IndexConfig.overlap_tokens))),
         chunk_files=list(index_cfg.get("chunk_files", ["wiki_chunks.jsonl", "quest_chunks.jsonl"])),
     )
 

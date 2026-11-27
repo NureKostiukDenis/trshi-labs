@@ -71,6 +71,14 @@ STYLE_TAG_OPEN_CLOSE = re.compile(
     re.IGNORECASE,
 )
 BOLD_ITALIC_PATTERN = re.compile(r"'{2,5}(.+?)'{2,5}")
+EXTERNAL_LINK_BRACKETED_PATTERN = re.compile(
+    r"\[https?://[^\s\]]+(?:\s+([^\]]+))?\]",
+    re.IGNORECASE,
+)
+BARE_URL_PATTERN = re.compile(
+    r"https?://[^\s<>\[\]{}()]*[^\s<>\[\]{}().,;:!?]",
+    re.IGNORECASE,
+)
 
 FILE_OPTION_KEYWORDS = {
     "thumb",
@@ -96,7 +104,7 @@ FILE_OPTION_KEYWORDS = {
 }
 FILE_SIZE_PATTERN = re.compile(r"^\d*(?:x\d+)?px$", re.IGNORECASE)
 FILE_KV_OPTION_PATTERN = re.compile(
-    r"^(?:upright|alt|link|class|page|lang|thumb|thumbnail)\s*=",
+    r"^(?:upright|link|class|page|lang|thumb|thumbnail)\s*=",
     re.IGNORECASE,
 )
 
@@ -161,7 +169,12 @@ def _extract_file_caption(link_text: str) -> str:
         lowered = part.lower()
         if lowered in FILE_OPTION_KEYWORDS or FILE_SIZE_PATTERN.match(part) or FILE_KV_OPTION_PATTERN.match(part):
             continue
+
+        if lowered.startswith("alt="):
+            part = raw_part.removeprefix("alt=")
+
         caption_parts.append(part)
+
     return " ".join(caption_parts).strip()
 
 
@@ -231,6 +244,15 @@ def _unwrap_wikilinks(text: str) -> str:
     return str(wikicode)
 
 
+def _remove_external_links(text: str) -> str:
+    """Remove external URLs, keeping their description/label when present."""
+    text = EXTERNAL_LINK_BRACKETED_PATTERN.sub(
+        lambda m: m.group(1).strip() if m.group(1) else "",
+        text,
+    )
+    return BARE_URL_PATTERN.sub("", text)
+
+
 def _replace_gallery_tags(text: str) -> str:
     """Replace <gallery>...</gallery> blocks with their extracted image captions."""
 
@@ -266,6 +288,7 @@ def clean_wikitext_styling(text: str) -> str:
     text = _remove_file_links(text)
     text = _unwrap_infobox_templates(text)
     text = _unwrap_wikilinks(text)
+    text = _remove_external_links(text)
     text = _replace_ref_tags(text)
     text = BR_PATTERN.sub(" ", text)
     text = STYLE_TAG_OPEN_CLOSE.sub("", text)

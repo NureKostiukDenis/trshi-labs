@@ -14,6 +14,7 @@ from pipeline.clean_quests import clean_quests
 from pipeline.clean_wiki import clean_wiki_pages
 from pipeline.enrich_quests import enrich_quests
 from src.config import load_config
+from src.index.sentece_indexig import load_model
 
 WIKI_URL = "https://wiki.gtnewhorizons.com/wiki/Main_Page"
 GIT_URL = "https://github.com/GTNewHorizons/GT-New-Horizons-Modpack/tree/master"
@@ -136,7 +137,14 @@ def main() -> None:
 
     enrich_quests(cfg.quests_clean_dir, cfg.quests_enriched_dir, cfg.db)
 
-    chunker = Chunker(QuestChunkingStrategy())
+    embed_model = load_model(cfg.index.model_name, device=cfg.index.device)
+
+    chunker = Chunker(
+        QuestChunkingStrategy(
+            model=embed_model,
+            overlap_tokens=cfg.index.overlap_tokens,
+        )
+    )
 
     chunker.chunk_directory(
         cfg.quests_enriched_dir if cfg.quests_enriched_dir.exists() else cfg.quests_clean_dir,
@@ -144,7 +152,12 @@ def main() -> None:
         output_jsonl=cfg.chunks_dir / "quest_chunks.jsonl",
     )
 
-    chunker = Chunker(WikiChunkingStrategy())
+    chunker = Chunker(
+        WikiChunkingStrategy(
+            model=embed_model,
+            overlap_tokens=cfg.index.overlap_tokens,
+        )
+    )
 
     chunker.chunk_directory(
         cfg.wiki_clean_dir,

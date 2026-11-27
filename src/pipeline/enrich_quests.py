@@ -1,7 +1,7 @@
 import json
 import re
 import shutil
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +13,10 @@ MACHINE_TYPE_PATTERN = re.compile(r"^Machine Type:\s*(.+)$", re.MULTILINE)
 VOLTAGE_PATTERN = re.compile(r"^Voltage IN:\s*(.+)$", re.MULTILINE)
 SNBT_KEY_PATTERN = re.compile(r"([{,])\s*([A-Za-z0-9_.-]+)\s*:")
 SNBT_NUM_SUFFIX_PATTERN = re.compile(r":\s*(-?\d+(?:\.\d+)?)[bslfdBSLFD]\b")
+GENOME_SPECIES_PATTERN = re.compile(
+    r"""\{[^{}]*\bSlot\s*:\s*0[bBlLsS]?\b[^{}]*\bUID0\s*:\s*["']([^"']+)["']"""
+    r"""|\{[^{}]*\bUID0\s*:\s*["']([^"']+)["'][^{}]*\bSlot\s*:\s*0[bBlLsS]?\b""",
+)
 
 
 @dataclass(frozen=True)
@@ -33,6 +37,7 @@ class ItemLookup:
     no_nbt: dict[tuple[str, str, int], ItemInfo]
     any_item: dict[tuple[str, str, int], ItemInfo]
     ore_dict: dict[str, str]
+    by_species: dict[tuple[str, str, int, str], ItemInfo] = field(default_factory=dict)
 
 
 def _parse_tooltip_fields(tooltip: str | None) -> tuple[str | None, str | None]:
@@ -77,9 +82,48 @@ def _normalize_nbt(nbt_value: Any) -> str:
     return re.sub(r"\s+", "", raw)
 
 
+def _extract_genome_species_uid(nbt_value: Any) -> str | None:
+    """Extract Forestry/bee species UID0 from Slot 0 of Genome.Chromosomes."""
+    if not nbt_value:
+        return None
+
+    if isinstance(nbt_value, dict):
+        genome = nbt_value.get("Genome")
+        if not isinstance(genome, dict):
+            return None
+        chromosomes = genome.get("Chromosomes")
+        entries: list[Any]
+        if isinstance(chromosomes, dict):
+            entries = list(chromosomes.values())
+        elif isinstance(chromosomes, list):
+            entries = chromosomes
+        else:
+            return None
+
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            slot = entry.get("Slot")
+            if slot in (0, "0", None):
+                uid = entry.get("UID0") or entry.get("UID1")
+                if isinstance(uid, str) and uid.strip():
+                    return uid.strip()
+        return None
+
+    raw = str(nbt_value)
+    if "Genome" not in raw:
+        return None
+    match = GENOME_SPECIES_PATTERN.search(raw)
+    if match:
+        uid = match.group(1) or match.group(2)
+        return uid.strip() if uid else None
+    return None
+
+
 def load_item_lookup(db_config: DatabaseConfig) -> ItemLookup:
-    """Load item (with/without NBT) and ore_dictionary mappings from nesql DB."""
+    """Load item (with/without NBT), bee species, and ore_dictionary mappings from nesql DB."""
     by_nbt: dict[tuple[str, str, int, str], ItemInfo] = {}
+    by_species: dict[tuple[str, str, int, str], ItemInfo] = {}
     no_nbt: dict[tuple[str, str, int], ItemInfo] = {}
     any_item: dict[tuple[str, str, int], ItemInfo] = {}
     ore_dict: dict[str, str] = {}
@@ -118,6 +162,10 @@ def load_item_lookup(db_config: DatabaseConfig) -> ItemLookup:
             else:
                 no_nbt.setdefault(base_key, info)
 
+            species_uid = _extract_genome_species_uid(nbt)
+            if species_uid:
+                by_species.setdefault((base_key[0], base_key[1], base_key[2], species_uid), info)
+
         try:
             cursor.execute(ore_query)
             for row in cursor.fetchall():
@@ -136,6 +184,7 @@ def load_item_lookup(db_config: DatabaseConfig) -> ItemLookup:
         no_nbt=no_nbt,
         any_item=any_item,
         ore_dict=ore_dict,
+        by_species=by_species,
     )
 
 
@@ -161,13 +210,19 @@ def _resolve_item_info(
     tag: Any,
     lookup: ItemLookup,
 ) -> ItemInfo | None:
-    """Resolve item preferring exact NBT match, then non-NBT, then any matching item."""
+    """Resolve item preferring exact NBT match, then bee/genome species UID, then non-NBT/any."""
     if tag:
         norm_tag = _normalize_nbt(tag)
         if norm_tag:
             exact = lookup.by_nbt.get((mod_id, internal_name, damage, norm_tag))
             if exact is not None:
                 return exact
+
+        species_uid = _extract_genome_species_uid(tag)
+        if species_uid:
+            species_match = lookup.by_species.get((mod_id, internal_name, damage, species_uid))
+            if species_match is not None:
+                return species_match
 
     base_key = (mod_id, internal_name, damage)
     return lookup.no_nbt.get(base_key) or lookup.any_item.get(base_key)
