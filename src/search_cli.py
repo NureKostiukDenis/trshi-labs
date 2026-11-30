@@ -53,7 +53,7 @@ def main() -> None:
             vector_store=vector_store,
             persistent_db=persistent_db,
             embedding_model=model,
-            llm_api=LlmApi(max_chunks=min(args.top, 5)),
+            llm_api=LlmApi(max_chunks=5),
             default_search_config=cfg.search,
             normalize_embeddings=cfg.index.normalize_embeddings,
         )

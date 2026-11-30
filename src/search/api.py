@@ -316,7 +316,7 @@ class GtnhRagApi:
         if not cleaned_prompt:
             return RagResponse(hits=(), answer=self.llm_api.INSUFFICIENT_CONTEXT_MSG)
 
-        max_total = min(limit or self.llm_api.max_chunks, self.llm_api.max_chunks)
+        max_total = limit if limit is not None else self.llm_api.max_chunks
         hits = self.search(
             cleaned_prompt,
             mode=retrieval_mode,
@@ -344,5 +344,5 @@ class GtnhRagApi:
         else:
             combined_hits = list(hits)
 
-        answer = self.llm_api.run(cleaned_prompt, combined_hits)
+        answer = self.llm_api.run(cleaned_prompt, combined_hits, max_chunks=max_total)
         return RagResponse(hits=tuple(combined_hits), answer=answer)

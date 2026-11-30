@@ -101,7 +101,7 @@ class LlmApi:
         max_chunks: int = 5,
         temperature: float = 0.0,
     ) -> None:
-        self.max_chunks = max(1, min(max_chunks, 5))
+        self.max_chunks = max(1, max_chunks)
         self.temperature = temperature
 
     @staticmethod
@@ -141,12 +141,18 @@ class LlmApi:
         label = " | ".join(meta_parts)
         return label, text
 
-    def __build_context(self, chunks: Sequence[Any]) -> tuple[str, set[int]]:
-        """Format up to max_chunks (3–5) retrieved chunks as numbered sources and return valid IDs."""
+    def __build_context(
+        self,
+        chunks: Sequence[Any],
+        *,
+        max_chunks: int | None = None,
+    ) -> tuple[str, set[int]]:
+        """Format up to max_chunks retrieved chunks as numbered sources and return valid IDs."""
+        limit = max(1, max_chunks) if max_chunks is not None else self.max_chunks
         formatted: list[str] = []
         valid_ids: set[int] = set()
         idx = 1
-        for chunk in chunks[: self.max_chunks]:
+        for chunk in chunks[:limit]:
             label, text = self._extract_chunk_parts(chunk)
             if not text:
                 continue
@@ -174,13 +180,19 @@ class LlmApi:
         except llm.LLMError:
             return DbLookupPlan()
 
-    def run(self, question: str, chunks: Sequence[Any]) -> str:
+    def run(
+        self,
+        question: str,
+        chunks: Sequence[Any],
+        *,
+        max_chunks: int | None = None,
+    ) -> str:
         """Generate a grounded answer, validate cited source IDs, and retry once on mismatch."""
         cleaned_question = question.strip()
         if not cleaned_question:
             return self.INSUFFICIENT_CONTEXT_MSG
 
-        context, valid_ids = self.__build_context(chunks)
+        context, valid_ids = self.__build_context(chunks, max_chunks=max_chunks)
         if not context or not valid_ids:
             return self.INSUFFICIENT_CONTEXT_MSG
 

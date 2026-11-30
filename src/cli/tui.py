@@ -201,59 +201,64 @@ def interactive_tui(
             text = raw.strip()
             if not text:
                 continue
-            if text in ("/exit", "/quit", "exit", "quit"):
-                break
-            if text == "/clear":
-                history.clear()
-                _redraw_tui(history, collection_name, mode_names)
-                continue
-            if text == "/help":
-                history.append(
-                    HistoryEntry(
-                        kind="message",
-                        message=(
-                            f"  /mode {modes_str} - switch active strategy\n"
-                            "  /source all|wiki|quest - filter results by source\n"
-                            "  /top N                 - set number of results\n"
-                            "  /clear                 - clear runtime history\n"
-                            "  /exit                  - exit search\n"
-                            "  Keys: Ctrl+Left/Right (word move), Ctrl+Backspace (word delete), "
-                            "Shift+Enter (newline), Mouse click (move caret)"
-                        ),
+            if text.startswith("/"):
+                cmd_text = "/" + text[1:].lstrip()
+                parts = cmd_text.split()
+                cmd = parts[0].lower()
+                arg = parts[1] if len(parts) >= 2 else ""
+
+                if cmd in ("/exit", "/quit"):
+                    break
+                if cmd == "/clear":
+                    history.clear()
+                    _redraw_tui(history, collection_name, mode_names)
+                    continue
+                if cmd == "/help":
+                    history.append(
+                        HistoryEntry(
+                            kind="message",
+                            message=(
+                                f"  /mode {modes_str} - switch active strategy\n"
+                                "  /source all|wiki|quest - filter results by source\n"
+                                "  /top N                 - set number of results\n"
+                                "  /clear                 - clear runtime history\n"
+                                "  /exit                  - exit search\n"
+                                "  Keys: Ctrl+Left/Right (word move), Ctrl+Backspace (word delete), "
+                                "Shift+Enter (newline)"
+                            ),
+                        )
                     )
-                )
-                _redraw_tui(history, collection_name, mode_names)
-                continue
-            if text.startswith("/mode"):
-                parts = text.split(maxsplit=1)
-                if len(parts) == 2 and parts[1] in strategy_map:
-                    active_mode = parts[1]
-                    msg = f"[green]Search mode set to: {active_mode}[/green]"
-                else:
-                    msg = f"[red]Usage: /mode {modes_str}[/red]"
-                history.append(HistoryEntry(kind="message", message=msg))
-                _redraw_tui(history, collection_name, mode_names)
-                continue
-            if text.startswith("/source"):
-                parts = text.split(maxsplit=1)
-                if len(parts) == 2 and parts[1] in ("all", "wiki", "quest"):
-                    source = parts[1]
-                    msg = f"[green]Source filter set to: {source}[/green]"
-                else:
-                    msg = "[red]Usage: /source all|wiki|quest[/red]"
-                history.append(HistoryEntry(kind="message", message=msg))
-                _redraw_tui(history, collection_name, mode_names)
-                continue
-            if text.startswith("/top"):
-                parts = text.split(maxsplit=1)
-                if len(parts) == 2 and parts[1].isdigit() and int(parts[1]) > 0:
-                    limit = int(parts[1])
-                    msg = f"[green]Top-K set to: {limit}[/green]"
-                else:
-                    msg = "[red]Usage: /top N (N > 0)[/red]"
-                history.append(HistoryEntry(kind="message", message=msg))
-                _redraw_tui(history, collection_name, mode_names)
-                continue
+                    _redraw_tui(history, collection_name, mode_names)
+                    continue
+                if cmd == "/mode":
+                    if arg in strategy_map:
+                        active_mode = arg
+                        msg = f"[green]Search mode set to: {active_mode}[/green]"
+                    else:
+                        msg = f"[red]Usage: /mode {modes_str}[/red]"
+                    history.append(HistoryEntry(kind="message", message=msg))
+                    _redraw_tui(history, collection_name, mode_names)
+                    continue
+                if cmd == "/source":
+                    if arg in ("all", "wiki", "quest"):
+                        source = arg
+                        msg = f"[green]Source filter set to: {source}[/green]"
+                    else:
+                        msg = "[red]Usage: /source all|wiki|quest[/red]"
+                    history.append(HistoryEntry(kind="message", message=msg))
+                    _redraw_tui(history, collection_name, mode_names)
+                    continue
+                if cmd == "/top":
+                    if arg.isdigit() and int(arg) > 0:
+                        limit = int(arg)
+                        msg = f"[green]Top-K set to: {limit}[/green]"
+                    else:
+                        msg = "[red]Usage: /top N (N > 0)[/red]"
+                    history.append(HistoryEntry(kind="message", message=msg))
+                    _redraw_tui(history, collection_name, mode_names)
+                    continue
+            if text in ("exit", "quit"):
+                break
 
             strategy = strategy_map[active_mode]
             request = StrategyRequest(
