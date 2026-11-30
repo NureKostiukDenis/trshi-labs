@@ -9,6 +9,8 @@ from rich.table import Table
 from src.config import load_config
 from src.index.sentece_indexig import encode_query, load_model
 from src.index.vectorization import QdrantVectorizer
+from src.search.vector.api import VectorDBProtocol
+from src.search.vector.qdrant import QdrantClient
 
 DEFAULT_EVAL_PATH = Path("tests/eval-set.jsonl")
 
@@ -65,11 +67,12 @@ def compute_mrr_at_k(results: list[QueryEvalResult], k: int = 10) -> float:
 def evaluate_retrieval(
     eval_path: Path = DEFAULT_EVAL_PATH,
     top_k: int = 10,
+    vector_store: VectorDBProtocol | None = None,
 ) -> list[QueryEvalResult]:
-    """Run all eval queries against Qdrant and record the rank of each relevant chunk."""
+    """Run all eval queries against the vector DB and record the rank of each relevant chunk."""
     cfg = load_config()
     model = load_model(cfg.index.model_name, device=cfg.index.device)
-    vectorizer = QdrantVectorizer(cfg.qdrant)
+    store: VectorDBProtocol = vector_store or QdrantClient(cfg.qdrant)
 
     records = load_eval_set(eval_path)
     results: list[QueryEvalResult] = []
@@ -84,7 +87,7 @@ def evaluate_retrieval(
             query,
             query_instruction=cfg.search.query_instruction,
         )
-        hits = vectorizer.search(vector, search_config=cfg.search, limit=top_k)
+        hits = store.search(vector, search_config=cfg.search, limit=top_k)
 
         found_rank: int | None = None
         for idx, hit in enumerate(hits, start=1):

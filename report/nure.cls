@@ -3,8 +3,6 @@
 
 \LoadClass[14pt,oneside]{extreport}
 
-
-
 \RequirePackage{fontspec}
 \setmainfont{FreeSerif}[
     Path = ../fonts/,
@@ -35,13 +33,14 @@
 \RequirePackage{lipsum}
 \RequirePackage{caption}
 \RequirePackage{graphicx}
+\RequirePackage{subcaption}
 \RequirePackage{float}
+\RequirePackage{mathtools}
 \RequirePackage{cleveref}
 \RequirePackage[none]{hyphenat}
-
 \sloppy
 
-% Бібліографія (BibTeX з ugost2008 під вимоги ДСТУ 8302:2015 без довгих тире .--)
+% Бібліографія (BibTeX з ugost2008 під вимоги ДСТУ 8302:2015 без довгих тире .—)
 \AtBeginDocument{%
   \providecommand*{\BibDash}{}%
   \renewcommand*{\BibDash}{}%
@@ -66,6 +65,10 @@
 
 \counterwithin{figure}{chapter}
 \renewcommand{\thefigure}{\thechapter.\arabic{figure}}
+\newcommand{\crefrangeconjunction}{--}
+\newcommand{\crefpairconjunction}{ та~}
+\newcommand{\creflastconjunction}{ та~}
+\newcommand{\crefmiddleconjunction}{, }
 \crefname{figure}{рис.}{рис.}
 \Crefname{figure}{Рис.}{Рис.}
 
@@ -84,7 +87,7 @@
     columns=flexible,
     breaklines=true,
     breakatwhitespace=true,
-    numbers=left,
+    % numbers=left,
     numberstyle=\color{black},
     keywordstyle=\color{blue}\bfseries,
     commentstyle=\color{green!50!black}\itshape,
@@ -96,6 +99,7 @@
     xleftmargin=5ex,
     framexleftmargin=5ex
 }
+\AddToHook{env/lstlisting/begin}{\linespread{1.0}\selectfont}
 
 % КОЛОНТИТУЛИ
 \RequirePackage{fancyhdr}
@@ -107,12 +111,15 @@
 % Абзацний відступ
 \setlength{\parindent}{5ex}
 \setlength{\parskip}{0pt}
-% Інтервал -- полуторний
+\clubpenalty=10000 
+\widowpenalty=10000
+% Інтервал — полуторний
 \linespread{1.3}
 
 % ПЕРЕЛІКИ (СПИСКИ)
 \RequirePackage{enumitem}
 \setlist[enumerate]{
+    wide,
     itemsep=0pt,
     parsep=0pt,
     topsep=0pt,
@@ -120,14 +127,18 @@
     before=\linespread{1.3}\selectfont
 }
 \setlist[itemize]{
+    wide,
     itemsep=0pt,
     parsep=0pt,
     topsep=0pt,
     partopsep=0pt,
     before=\linespread{1.3}\selectfont
 }
+
+
 \newlist{dashlist}{itemize}{3}
 \setlist[dashlist]{
+    wide,
     itemsep=0pt,
     parsep=0pt,
     topsep=0pt,
@@ -140,11 +151,12 @@
 % Глибина нумерації
 \setcounter{secnumdepth}{3}
 % Глибина змісту
-\setcounter{tocdepth}{3}
+\setcounter{tocdepth}{2}
 % Керування заголовками
 \RequirePackage[raggedright]{titlesec}
 % Керування змістом
 \RequirePackage{titletoc}
+\contentsmargin[3.5em]{0pt}
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
@@ -174,70 +186,70 @@
 
 \titlecontents{chapter}
     [0pt]
-    {}
+    {\filright}
     {\thecontentslabel\;}
     {}
-    {\dotfill\contentspage}
+    {\titlerule*[0.4pc]{.}~\thecontentspage}
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
     
 \titleformat{\section}[block]
     {\normalsize}
-    {\thesection}
+    {\hspace*{5ex}\thesection}
     {1em}
     {}[\global\@nure@inheadingfalse]
 
 \titlespacing*{\section}
-    {\parindent}
+    {0pt}
     {12pt}
     {12pt}
 
 \titlecontents{section}
-    [1em]
-    {}
-    {\thecontentslabel\;}
-    {}
-    {\dotfill\contentspage}
+    [0pt]
+    {\filright}
+    {\hspace*{0.75em}\thecontentslabel\;}
+    {\hspace*{0.75em}}
+    {\titlerule*[0.4pc]{.}~\thecontentspage}
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
 \titleformat{\subsection}[block]
     {\normalsize}
-    {\thesubsection}
+    {\hspace*{5ex}\thesubsection}
     {1em}
     {}[\global\@nure@inheadingfalse]
 
 \titlespacing*{\subsection}
-    {\parindent}
+    {0pt}
     {12pt}
     {12pt}
 
 \titlecontents{subsection}
-    [1.75em]
-    {}
-    {\thecontentslabel\;}
-    {}
-    {\dotfill\contentspage}
+    [0pt]
+    {\filright}
+    {\hspace*{2.25em}\thecontentslabel\;}
+    {\hspace*{2.25em}}
+    {\titlerule*[0.4pc]{.}~\thecontentspage}
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
 \titleformat{\subsubsection}[block]
     {\normalsize}
-    {\thesubsubsection}
+    {\hspace*{5ex}\thesubsubsection}
     {1em}
     {}[\global\@nure@inheadingfalse]
 
 \titlespacing*{\subsubsection}
-    {\parindent}
+    {0pt}
     {12pt}
     {12pt}
 
 \titlecontents{subsubsection}
-    [3.35em]
+    [0pt]
     {}
-    {\thecontentslabel\;}
-    {}
-    {\dotfill\contentspage}
+    {\hspace*{4.75em}\thecontentslabel\;}
+    {\hspace*{4.75em}}
+    {\titlerule*[0.4pc]{.}~\thecontentspage}
 
 
 \newif\if@nure@inheading
@@ -300,7 +312,22 @@ aboveskip=0pt
 	\end{longtable}
 	\endgroup
 }
-%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+% Таблиці з автошириною колонок (tabularray / longtblr) за ДСТУ 3008:2015
+\RequirePackage{tabularray}
+\DefTblrTemplate{contfoot-text}{default}{}
+\DefTblrTemplate{conthead-text}{default}{}
+\DefTblrTemplate{caption-tag}{default}{Таблиця~\thetable}
+\DefTblrTemplate{caption-sep}{default}{~--~}
+\DefTblrTemplate{caption}{default}{%
+    \raggedright\UseTblrTemplate{caption-tag}{default}%
+    \UseTblrTemplate{caption-sep}{default}%
+    \UseTblrTemplate{caption-text}{default}\par%
+}
+\DefTblrTemplate{capcont}{default}{%
+    \raggedright Продовження таблиці~\thetable\par%
+}
+
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 \RequirePackage{xkeyval}
 \RequirePackage{ifthen}
@@ -327,7 +354,7 @@ aboveskip=0pt
 \define@cmdkey[CW]{TitlePage}{SupervisorSex}[male]{}
 \define@cmdkey[CW]{TitlePage}{SupervisorName}[ПІБ]{}
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
 \newcommand{\MakeTitlePage}[1]{
 	\setkeys[CW]{TitlePage}{#1}
 	\thispagestyle{empty}
@@ -349,10 +376,11 @@ aboveskip=0pt
 \begin{minipage}[t]{0.5\textwidth}
     \hyphenpenalty=10000
     \pretolerance=10000
-    \ifthenelse
-        {\equal{\cmdCW@TitlePage@StudentSex}{male}}
-        {\noindent Виконав:}
-        {\noindent Виконала:}
+    \ifthenelse{\equal{\cmdCW@TitlePage@StudentSex}{male}}%
+            {\noindent Виконав:}%
+            {\ifthenelse{\equal{\cmdCW@TitlePage@StudentSex}{group}}%
+                {\noindent Виконали:}%
+                {\noindent Виконала:}}%
     \par\vspace{0.5ex}\noindent
     {ст.~гр.~}\cmdCW@TitlePage@StudentGroup
     \par\noindent
@@ -363,7 +391,7 @@ aboveskip=0pt
     \hyphenpenalty=10000
     \pretolerance=10000
     \ifthenelse
-        {\equal{\cmdCW@TitlePage@StudentSex}{male}}
+        {\equal{\cmdCW@TitlePage@SupervisorSex}{male}}
         {\noindent Перевірив:}
         {\noindent Перевірила:}
     \par\vspace{0.5ex}\noindent

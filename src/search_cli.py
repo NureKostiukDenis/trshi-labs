@@ -8,8 +8,10 @@ from rich.prompt import Prompt
 from rich.table import Table
 
 from src.config import SearchConfig, load_config
-from src.index.sentece_indexig import encode_query, load_model
-from src.index.vectorization import QdrantVectorizer
+from src.index.sentece_indexig import load_model
+from src.search.api import GtnhRagApi
+from src.search.vector.api import VectorDBProtocol
+from src.search.vector.qdrant import QdrantClient
 
 console = Console()
 
@@ -57,21 +59,15 @@ def _render_results(hits: list[Any], query: str, source: str) -> None:
 
 
 def run_search(
-    vectorizer: QdrantVectorizer,
-    model: Any,
+    api: GtnhRagApi,
     query: str,
     *,
     search_config: SearchConfig,
     limit: int | None = None,
     source: str = "all",
 ) -> None:
-    vector = encode_query(
-        model,
+    hits = api.search(
         query,
-        query_instruction=search_config.query_instruction,
-    )
-    hits = vectorizer.search(
-        vector,
         search_config=search_config,
         limit=limit,
         query_filter=_build_filter(source),
@@ -80,18 +76,18 @@ def run_search(
 
 
 def interactive_tui(
-    vectorizer: QdrantVectorizer,
-    model: Any,
+    api: GtnhRagApi,
     search_config: SearchConfig,
     limit: int | None = None,
 ) -> None:
     limit = limit if limit is not None else search_config.top_k
     source = "all"
+    collection_name = getattr(api.vector_store, "collection_name", "Qdrant")
     console.print(
         Panel(
             "Commands: [bold]/source all|wiki|quest[/bold], "
             "[bold]/top N[/bold], [bold]/help[/bold], [bold]/exit[/bold]",
-            title=f"GTNH RAG Search ({vectorizer.collection_name})",
+            title=f"GTNH RAG Search ({collection_name})",
             border_style="green",
         )
     )
@@ -133,8 +129,7 @@ def interactive_tui(
             continue
 
         run_search(
-            vectorizer,
-            model,
+            api,
             text,
             search_config=search_config,
             limit=limit,
@@ -157,19 +152,25 @@ def main() -> None:
 
     with console.status("[bold green]Loading embedding model and Qdrant...[/bold green]"):
         model = load_model(cfg.index.model_name, device=cfg.index.device)
-        vectorizer = QdrantVectorizer(cfg.qdrant)
+        vector_store: VectorDBProtocol = QdrantClient(cfg.qdrant)
+        api = GtnhRagApi(
+            vector_store=vector_store,
+            persistent_db=None,
+            embedding_model=model,
+            default_search_config=cfg.search,
+            normalize_embeddings=cfg.index.normalize_embeddings,
+        )
 
     if args.query:
         run_search(
-            vectorizer,
-            model,
+            api,
             " ".join(args.query),
             search_config=cfg.search,
             limit=args.top,
             source=args.source,
         )
     else:
-        interactive_tui(vectorizer, model, cfg.search, limit=args.top)
+        interactive_tui(api, cfg.search, limit=args.top)
 
 
 if __name__ == "__main__":
