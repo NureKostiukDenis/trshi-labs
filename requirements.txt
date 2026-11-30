@@ -79,3 +79,5 @@ typing-inspection==0.4.5
 typing_extensions==4.16.0
 urllib3==2.8.0
 snowballstemmer==3.1.1
+ollama
+prompt_toolkit==3.0.53
