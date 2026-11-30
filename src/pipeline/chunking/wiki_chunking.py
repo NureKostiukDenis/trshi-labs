@@ -11,6 +11,9 @@ HEADING_PATTERN = re.compile(r"^(={2,6})\s*(.+?)\s*\1\s*$")
 CATEGORY_PATTERN = re.compile(r"\[\[Category:([^\]|]+)(?:\|[^\]]*)?\]\]", re.IGNORECASE)
 INFOBOX_TIER_PATTERN = re.compile(r"^\|\s*tier\s*=\s*(.+)$", re.IGNORECASE | re.MULTILINE)
 WIKILINK_PATTERN = re.compile(r"\[\[([^|\]]+\|)?([^\]]+)\]\]")
+NESTED_PAREN_INNER_PATTERN = re.compile(r"\(([^()]*)\(([^()]*)\)")
+LONG_PAREN_PATTERN = re.compile(r"\s*\([^()]{12,}\)")
+HEADER_COLON_SUFFIX_PATTERN = re.compile(r"\s*:.*$")
 
 
 def _strip_wikilink_markup(text: str) -> str:
@@ -65,8 +68,19 @@ def _split_sections(text: str) -> list[tuple[str, str]]:
     return sections
 
 
+def _shorten_table_header(header: str) -> str:
+    """Shorten verbose table column headers by removing long parenthetical notes and ': ...' suffixes."""
+    short = header.strip()
+    while NESTED_PAREN_INNER_PATTERN.search(short):
+        short = NESTED_PAREN_INNER_PATTERN.sub(r"(\1\2", short)
+    short = LONG_PAREN_PATTERN.sub("", short)
+    short = HEADER_COLON_SUFFIX_PATTERN.sub("", short)
+    short = short.strip()
+    return short or header.strip()
+
+
 def _linearize_markdown_table(lines: list[str]) -> list[str]:
-    """Convert a Markdown table into '(Header: Value | ...)' lines."""
+    """Convert a Markdown table into '(Header: Value | ...)' lines using shortened headers."""
     if len(lines) <= 2:
         return lines
 
@@ -75,10 +89,16 @@ def _linearize_markdown_table(lines: list[str]) -> list[str]:
         return [cell.replace("\\|", "|").strip() for cell in stripped.split("|")]
 
     headers = parse_row(lines[0])
+    short_headers = [_shorten_table_header(h) for h in headers]
+
     linearized: list[str] = []
     for row_line in lines[2:]:
         cells = parse_row(row_line)
-        pairs = [f"{headers[idx]}: {cells[idx]}" for idx in range(min(len(headers), len(cells))) if cells[idx]]
+        pairs = [
+            f"{short_headers[idx]}: {cells[idx]}"
+            for idx in range(min(len(short_headers), len(cells)))
+            if cells[idx]
+        ]
         if pairs:
             linearized.append("(" + " | ".join(pairs) + ")")
     return linearized
