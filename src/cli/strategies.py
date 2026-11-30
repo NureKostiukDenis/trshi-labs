@@ -4,7 +4,6 @@ from typing import Any, Literal, Protocol, runtime_checkable
 from qdrant_client.models import FieldCondition, Filter, MatchValue
 
 from src.config import SearchConfig
-from src.llm.api import LlmApi
 from src.search.api import GtnhRagApi
 
 
@@ -17,7 +16,7 @@ def build_source_filter(source: str | None) -> Filter | None:
 
 @dataclass(frozen=True)
 class StrategyRequest:
-    """Uniform input for every search/generation strategy."""
+    """Uniform input for every CLI search/generation strategy."""
 
     query: str
     search_config: SearchConfig
@@ -27,7 +26,7 @@ class StrategyRequest:
 
 @dataclass(frozen=True)
 class StrategyResult:
-    """Uniform output returned by every search/generation strategy."""
+    """Uniform output returned by every CLI search/generation strategy."""
 
     mode: str
     query: str
@@ -39,7 +38,7 @@ class StrategyResult:
 
 @runtime_checkable
 class SearchStrategyProtocol(Protocol):
-    """Single protocol implemented by all CLI search/generation strategies."""
+    """Single protocol implemented by all CLI strategies delegating to GtnhRagApi."""
 
     name: str
 
@@ -47,7 +46,7 @@ class SearchStrategyProtocol(Protocol):
 
 
 class DenseSearchStrategy:
-    """Dense embedding search strategy."""
+    """CLI strategy invoking GtnhRagApi dense search."""
 
     name: str = "dense"
 
@@ -71,7 +70,7 @@ class DenseSearchStrategy:
 
 
 class SparseSearchStrategy:
-    """Sparse BM25 search strategy."""
+    """CLI strategy invoking GtnhRagApi sparse (BM25) search."""
 
     name: str = "sparse"
 
@@ -95,7 +94,7 @@ class SparseSearchStrategy:
 
 
 class HybridSearchStrategy:
-    """Hybrid Dense + BM25 (RRF) search strategy."""
+    """CLI strategy invoking GtnhRagApi hybrid (Dense + BM25 RRF) search."""
 
     name: str = "hybrid"
 
@@ -119,36 +118,35 @@ class HybridSearchStrategy:
 
 
 class RagSearchStrategy:
-    """RAG strategy: hybrid retrieval + local LLM answer generation with citations."""
+    """CLI strategy invoking GtnhRagApi full RAG pipeline (retrieval + DB + LLM)."""
 
     name: str = "rag"
 
     def __init__(
         self,
         api: GtnhRagApi,
-        llm_api: LlmApi,
         *,
         retrieval_mode: Literal["dense", "sparse", "hybrid"] = "hybrid",
+        max_db_items: int = 2,
     ) -> None:
         self.api = api
-        self.llm_api = llm_api
         self.retrieval_mode = retrieval_mode
+        self.max_db_items = max_db_items
 
     def execute(self, request: StrategyRequest) -> StrategyResult:
-        top_k = min(request.limit or self.llm_api.max_chunks, self.llm_api.max_chunks)
-        hits = self.api.search(
+        response = self.api.rag(
             request.query,
-            mode=self.retrieval_mode,
+            retrieval_mode=self.retrieval_mode,
             search_config=request.search_config,
-            limit=top_k,
             query_filter=build_source_filter(request.source),
+            limit=request.limit,
+            max_db_items=self.max_db_items,
         )
-        answer = self.llm_api.run(request.query, hits)
         return StrategyResult(
             mode=f"{self.name} ({self.retrieval_mode})",
             query=request.query,
             source=request.source,
-            hits=tuple(hits),
-            answer=answer,
+            hits=response.hits,
+            answer=response.answer,
             show_previews=True,
         )

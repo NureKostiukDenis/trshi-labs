@@ -3,7 +3,7 @@ from unittest.mock import patch
 import pytest
 from qdrant_client.models import ScoredPoint
 
-from src.llm.api import LlmApi
+from src.llm.api import DbLookupPlan, LlmApi
 
 
 def _make_chunks(count: int) -> list[ScoredPoint]:
@@ -108,3 +108,30 @@ def test_run_refuses_when_no_chunks() -> None:
 
     assert result == LlmApi.INSUFFICIENT_CONTEXT_MSG
     mock_ask.assert_not_called()
+
+
+def test_formalize_query_returns_structured_db_lookup_plan() -> None:
+    api = LlmApi()
+    expected_plan = DbLookupPlan(
+        item_details=["Electric Blast Furnace"],
+        item_recipes=["Electric Blast Furnace"],
+        mob_drops=[],
+        tier="LV",
+        keywords=["Electric Blast Furnace", "LV"],
+    )
+
+    with patch("src.llm.llm.ask_json", return_value=(expected_plan, "{}")) as mock_ask_json:
+        plan = api.formalize_query("How to craft EBF in LV tier?")
+
+    assert plan == expected_plan
+    assert mock_ask_json.call_count == 1
+    assert mock_ask_json.call_args.args[1] is DbLookupPlan
+
+
+def test_formalize_query_returns_empty_plan_on_empty_input() -> None:
+    api = LlmApi()
+    with patch("src.llm.llm.ask_json") as mock_ask_json:
+        plan = api.formalize_query("   ")
+
+    assert plan == DbLookupPlan()
+    mock_ask_json.assert_not_called()

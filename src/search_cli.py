@@ -13,6 +13,8 @@ from src.config import load_config
 from src.index.sentece_indexig import load_model
 from src.llm.api import LlmApi
 from src.search.api import GtnhRagApi
+from src.search.persistentdb.api import PersistentDBProtocol
+from src.search.persistentdb.postgress import PostgresDB
 from src.search.vector.api import VectorDBProtocol
 from src.search.vector.qdrant import QdrantClient
 
@@ -46,20 +48,21 @@ def main() -> None:
     with console.status("[bold green]Loading embedding model and Qdrant...[/bold green]"):
         model = load_model(cfg.index.model_name, device=cfg.index.device)
         vector_store: VectorDBProtocol = QdrantClient(cfg.qdrant)
+        persistent_db: PersistentDBProtocol = PostgresDB(cfg.db)
         api = GtnhRagApi(
             vector_store=vector_store,
-            persistent_db=None,
+            persistent_db=persistent_db,
             embedding_model=model,
+            llm_api=LlmApi(max_chunks=min(args.top, 5)),
             default_search_config=cfg.search,
             normalize_embeddings=cfg.index.normalize_embeddings,
         )
-        llm_api = LlmApi(max_chunks=min(args.top, 5))
 
     strategies: list[SearchStrategyProtocol] = [
         DenseSearchStrategy(api),
         SparseSearchStrategy(api),
         HybridSearchStrategy(api),
-        RagSearchStrategy(api, llm_api),
+        RagSearchStrategy(api),
     ]
     strategy_map = {s.name: s for s in strategies}
 
