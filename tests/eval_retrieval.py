@@ -70,7 +70,7 @@ def evaluate_retrieval(
     eval_path: Path = DEFAULT_EVAL_PATH,
     top_k: int = 10,
     *,
-    mode: Literal["dense", "sparse"] = "dense",
+    mode: Literal["dense", "sparse", "hybrid"] = "dense",
     api: GtnhRagApi | None = None,
 ) -> list[QueryEvalResult]:
     """Run all eval queries through GtnhRagApi and record the rank of each relevant chunk."""
@@ -165,9 +165,9 @@ def main() -> None:
     parser.add_argument("--top", type=int, default=20, help="Top-K results to retrieve per query.")
     parser.add_argument(
         "--mode",
-        choices=("dense", "sparse"),
+        choices=("dense", "sparse", "hybrid"),
         default="dense",
-        help="Search mode: dense (embeddings) or sparse (BM25).",
+        help="Search mode: dense (embeddings), sparse (BM25), or hybrid (RRF).",
     )
     args = parser.parse_args()
 

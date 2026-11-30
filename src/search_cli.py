@@ -65,7 +65,7 @@ def run_search(
     search_config: SearchConfig,
     limit: int | None = None,
     source: str = "all",
-    mode: Literal["dense", "sparse"] = "dense",
+    mode: Literal["dense", "sparse", "hybrid"] = "dense",
 ) -> None:
     hits = api.search(
         query,
@@ -81,14 +81,14 @@ def interactive_tui(
     api: GtnhRagApi,
     search_config: SearchConfig,
     limit: int | None = None,
-    mode: Literal["dense", "sparse"] = "dense",
+    mode: Literal["dense", "sparse", "hybrid"] = "dense",
 ) -> None:
     limit = limit if limit is not None else search_config.top_k
     source = "all"
     collection_name = getattr(api.vector_store, "collection_name", "Qdrant")
     console.print(
         Panel(
-            "Commands: [bold]/mode dense|sparse[/bold], "
+            "Commands: [bold]/mode dense|sparse|hybrid[/bold], "
             "[bold]/source all|wiki|quest[/bold], "
             "[bold]/top N[/bold], [bold]/help[/bold], [bold]/exit[/bold]",
             title=f"GTNH RAG Search ({collection_name})",
@@ -110,19 +110,19 @@ def interactive_tui(
             break
         if text == "/help":
             console.print(
-                "  /mode dense|sparse      - switch between dense and sparse (BM25) search\n"
-                "  /source all|wiki|quest  - filter results by source\n"
-                "  /top N                  - set number of results\n"
-                "  /exit                   - exit search"
+                "  /mode dense|sparse|hybrid - switch between dense, sparse (BM25), or hybrid (RRF) search\n"
+                "  /source all|wiki|quest    - filter results by source\n"
+                "  /top N                    - set number of results\n"
+                "  /exit                     - exit search"
             )
             continue
         if text.startswith("/mode"):
             parts = text.split(maxsplit=1)
-            if len(parts) == 2 and parts[1] in ("dense", "sparse"):
+            if len(parts) == 2 and parts[1] in ("dense", "sparse", "hybrid"):
                 mode = parts[1]  # type: ignore[assignment]
                 console.print(f"[green]Search mode set to: {mode}[/green]")
             else:
-                console.print("[red]Usage: /mode dense|sparse[/red]")
+                console.print("[red]Usage: /mode dense|sparse|hybrid[/red]")
             continue
         if text.startswith("/source"):
             parts = text.split(maxsplit=1)
@@ -164,9 +164,9 @@ def main() -> None:
     )
     parser.add_argument(
         "--mode",
-        choices=("dense", "sparse"),
+        choices=("dense", "sparse", "hybrid"),
         default="dense",
-        help="Search mode: dense (embeddings) or sparse (BM25).",
+        help="Search mode: dense (embeddings), sparse (BM25), or hybrid (RRF).",
     )
     args = parser.parse_args()
 
