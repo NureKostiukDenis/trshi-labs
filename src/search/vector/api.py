@@ -13,6 +13,7 @@ class VectorDBProtocol(Protocol):
         self,
         vector: list[float],
         *,
+        using: str | None = "dense",
         search_config: SearchConfig | None = None,
         limit: int | None = None,
         query_filter: Filter | None = None,

@@ -104,6 +104,13 @@ class QdrantVectorizer:
                 points.append(cls.build_point(payload, dense_vec))
         return points
 
+    def delete_collection(self) -> bool:
+        """Delete the Qdrant collection if it exists. Return True if deleted."""
+        if not self.client.collection_exists(self.collection_name):
+            return False
+        self.client.delete_collection(self.collection_name)
+        return True
+
     def ensure_collection(self, vector_size: int) -> None:
         """Create a dense-only Qdrant collection if it does not already exist."""
         if self.client.collection_exists(self.collection_name):
@@ -138,6 +145,16 @@ class QdrantVectorizer:
             ),
             optimizers_config=OptimizersConfigDiff(indexing_threshold=1000),
         )
+
+    def recreate_collection(self, vector_size: int) -> None:
+        """Delete existing collection (if any) and create a fresh dense-only collection."""
+        self.delete_collection()
+        self.ensure_collection(vector_size)
+
+    def recreate_collection_bm25(self, vector_size: int) -> None:
+        """Delete existing collection (if any) and create a fresh hybrid (dense + BM25) collection."""
+        self.delete_collection()
+        self.ensure_collection_bm25(vector_size)
 
     def create_payload_indexes(
         self,

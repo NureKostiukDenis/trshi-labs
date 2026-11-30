@@ -4,7 +4,7 @@ from qdrant_client import QdrantClient as RawQdrantClient
 from qdrant_client.models import Filter, SearchParams, SparseVector
 
 from src.config import QdrantConfig, SearchConfig, get_qdrant_client
-from src.index.vectorization import SPARSE_VECTOR_NAME
+from src.index.vectorization import DENSE_VECTOR_NAME, SPARSE_VECTOR_NAME
 
 
 class QdrantClient:
@@ -23,6 +23,7 @@ class QdrantClient:
         self,
         vector: list[float],
         *,
+        using: str | None = DENSE_VECTOR_NAME,
         search_config: SearchConfig | None = None,
         limit: int | None = None,
         query_filter: Filter | None = None,
@@ -32,6 +33,7 @@ class QdrantClient:
         return self.client.query_points(
             collection_name=self.collection_name,
             query=vector,
+            using=using,
             query_filter=query_filter,
             limit=limit if limit is not None else sc.top_k,
             score_threshold=sc.score_threshold,

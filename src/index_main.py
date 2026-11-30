@@ -1,7 +1,8 @@
+import argparse
+
 from src.config import load_config
 from src.index.encoder.bm25enc import BM25Encoder
 from src.index.sentece_indexig import (
-    encode_chunks_jsonl,
     encode_chunks_jsonl_with_bm25,
     load_model,
 )
@@ -9,6 +10,14 @@ from src.index.vectorization import QdrantVectorizer
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description="Index GTNH chunks into Qdrant (dense + BM25).")
+    parser.add_argument(
+        "--recreate",
+        action="store_true",
+        help="Delete and recreate the Qdrant collection from scratch before indexing.",
+    )
+    args = parser.parse_args()
+
     cfg = load_config()
     idx_cfg = cfg.index
 
@@ -22,7 +31,10 @@ def main() -> None:
     print(f"Loaded model '{idx_cfg.model_name}' (dim={dim}, device={model.device}) + BM25Encoder (Snowball)")
 
     vectorizer = QdrantVectorizer(cfg.qdrant)
-    vectorizer.ensure_collection_bm25(vector_size=dim)
+    if args.recreate:
+        vectorizer.recreate_collection_bm25(vector_size=dim)
+    else:
+        vectorizer.ensure_collection_bm25(vector_size=dim)
     vectorizer.create_payload_indexes()
 
     total_upserted = 0
