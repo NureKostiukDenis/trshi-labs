@@ -1,6 +1,8 @@
 from src.config import load_config
+from src.index.encoder.bm25enc import BM25Encoder
 from src.index.sentece_indexig import (
     encode_chunks_jsonl,
+    encode_chunks_jsonl_with_bm25,
     load_model,
 )
 from src.index.vectorization import QdrantVectorizer
@@ -11,15 +13,16 @@ def main() -> None:
     idx_cfg = cfg.index
 
     model = load_model(idx_cfg.model_name, device=idx_cfg.device)
+    bm25_encoder = BM25Encoder()
     dim = model.get_embedding_dimension()
 
     if dim is None:
         dim = 512
 
-    print(f"Loaded model '{idx_cfg.model_name}' (dim={dim}, device={model.device})")
+    print(f"Loaded model '{idx_cfg.model_name}' (dim={dim}, device={model.device}) + BM25Encoder (Snowball)")
 
     vectorizer = QdrantVectorizer(cfg.qdrant)
-    vectorizer.ensure_collection(vector_size=dim)
+    vectorizer.ensure_collection_bm25(vector_size=dim)
     vectorizer.create_payload_indexes()
 
     total_upserted = 0
@@ -29,8 +32,9 @@ def main() -> None:
             print(f"Skipping missing file: {chunk_path}")
             continue
 
-        encoded = encode_chunks_jsonl(
+        encoded = encode_chunks_jsonl_with_bm25(
             model,
+            bm25_encoder,
             chunk_path,
             batch_size=idx_cfg.batch_size,
             normalize_embeddings=idx_cfg.normalize_embeddings,
@@ -39,7 +43,7 @@ def main() -> None:
         points = vectorizer.build_points(encoded)
         upserted = vectorizer.upsert_points(points)
         total_upserted += upserted
-        print(f"Upserted {upserted} points from {chunk_path} into '{vectorizer.collection_name}'")
+        print(f"Upserted {upserted} hybrid points from {chunk_path} into '{vectorizer.collection_name}'")
 
     print(f"Total upserted points: {total_upserted}")
 

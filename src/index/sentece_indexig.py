@@ -3,7 +3,10 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from qdrant_client.models import SparseVector
 from sentence_transformers import SentenceTransformer
+
+from src.index.encoder.bm25enc import BM25Encoder
 
 
 def load_model(
@@ -74,3 +77,26 @@ def encode_chunks_jsonl(
         show_progress_bar=show_progress_bar,
     )
     return list(zip(records, vectors, strict=True))
+
+
+def encode_chunks_jsonl_with_bm25(
+    model: SentenceTransformer,
+    bm25_encoder: BM25Encoder,
+    jsonl_path: Path,
+    *,
+    batch_size: int = 32,
+    normalize_embeddings: bool = True,
+    show_progress_bar: bool = True,
+) -> list[tuple[dict[str, Any], list[float], SparseVector]]:
+    """Load chunks from JSONL and encode both dense and BM25 sparse vectors."""
+    records = load_chunks_jsonl(jsonl_path)
+    texts = [str(rec.get("text", "")) for rec in records]
+    dense_vectors = encode_texts(
+        model,
+        texts,
+        batch_size=batch_size,
+        normalize_embeddings=normalize_embeddings,
+        show_progress_bar=show_progress_bar,
+    )
+    sparse_vectors = bm25_encoder.encode_documents(texts)
+    return list(zip(records, dense_vectors, sparse_vectors, strict=True))

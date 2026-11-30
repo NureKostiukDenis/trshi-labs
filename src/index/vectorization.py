@@ -6,13 +6,19 @@ from qdrant_client import QdrantClient
 from qdrant_client.models import (
     Distance,
     HnswConfigDiff,
+    Modifier,
     OptimizersConfigDiff,
     PayloadSchemaType,
     PointStruct,
+    SparseVector,
+    SparseVectorParams,
     VectorParams,
 )
 
 from src.config import QdrantConfig, get_qdrant_client
+
+DENSE_VECTOR_NAME = "dense"
+SPARSE_VECTOR_NAME = "sparse"
 
 DISTANCE_MAP: dict[str, Distance] = {
     "cosine": Distance.COSINE,
@@ -66,28 +72,66 @@ class QdrantVectorizer:
         cls,
         payload: dict[str, Any],
         vector: list[float],
+        *,
+        sparse_vector: SparseVector | None = None,
         point_id: str | None = None,
     ) -> PointStruct:
-        """Create a Qdrant PointStruct with a generated or explicit ID."""
+        """Create a Qdrant PointStruct with dense (and optional BM25 sparse) vectors."""
         resolved_id = point_id or cls.generate_point_id(payload)
-        return PointStruct(id=resolved_id, vector=vector, payload=payload)
+        point_vector: list[float] | dict[str, list[float] | SparseVector]
+        if sparse_vector is not None:
+            point_vector = {
+                DENSE_VECTOR_NAME: vector,
+                SPARSE_VECTOR_NAME: sparse_vector,
+            }
+        else:
+            point_vector = vector
+        return PointStruct(id=resolved_id, vector=point_vector, payload=payload)  # type: ignore
 
     @classmethod
     def build_points(
         cls,
-        items: Sequence[tuple[dict[str, Any], list[float]]],
+        items: Sequence[tuple[dict[str, Any], list[float]] | tuple[dict[str, Any], list[float], SparseVector]],
     ) -> list[PointStruct]:
-        """Convert (payload, vector) pairs into a list of PointStruct objects."""
-        return [cls.build_point(payload, vector) for payload, vector in items]
+        """Convert (payload, dense_vector[, sparse_vector]) tuples into PointStruct objects."""
+        points: list[PointStruct] = []
+        for item in items:
+            if len(item) == 3:
+                payload, dense_vec, sparse_vec = item
+                points.append(cls.build_point(payload, dense_vec, sparse_vector=sparse_vec))
+            else:
+                payload, dense_vec = item
+                points.append(cls.build_point(payload, dense_vec))
+        return points
 
     def ensure_collection(self, vector_size: int) -> None:
-        """Create the Qdrant collection if it does not already exist."""
+        """Create a dense-only Qdrant collection if it does not already exist."""
         if self.client.collection_exists(self.collection_name):
             return
         distance = DISTANCE_MAP.get(self.config.distance.lower(), Distance.COSINE)
         self.client.create_collection(
             collection_name=self.collection_name,
             vectors_config=VectorParams(size=vector_size, distance=distance),
+            hnsw_config=HnswConfigDiff(
+                m=self.config.hnsw_m,
+                ef_construct=self.config.hnsw_ef_construct,
+            ),
+            optimizers_config=OptimizersConfigDiff(indexing_threshold=1000),
+        )
+
+    def ensure_collection_bm25(self, vector_size: int) -> None:
+        """Create a hybrid Qdrant collection with named dense + BM25 (Modifier.IDF) sparse vectors."""
+        if self.client.collection_exists(self.collection_name):
+            return
+        distance = DISTANCE_MAP.get(self.config.distance.lower(), Distance.COSINE)
+        self.client.create_collection(
+            collection_name=self.collection_name,
+            vectors_config={
+                DENSE_VECTOR_NAME: VectorParams(size=vector_size, distance=distance),
+            },
+            sparse_vectors_config={
+                SPARSE_VECTOR_NAME: SparseVectorParams(modifier=Modifier.IDF),
+            },
             hnsw_config=HnswConfigDiff(
                 m=self.config.hnsw_m,
                 ef_construct=self.config.hnsw_ef_construct,

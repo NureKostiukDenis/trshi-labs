@@ -1,5 +1,5 @@
 import argparse
-from typing import Any
+from typing import Any, Literal
 
 from qdrant_client.models import FieldCondition, Filter, MatchValue
 from rich.console import Console
@@ -22,12 +22,12 @@ def _build_filter(source: str | None) -> Filter | None:
     return Filter(must=[FieldCondition(key="source", match=MatchValue(value=source))])
 
 
-def _render_results(hits: list[Any], query: str, source: str) -> None:
+def _render_results(hits: list[Any], query: str, source: str, mode: str) -> None:
     if not hits:
         console.print("[yellow]No results found.[/yellow]")
         return
 
-    summary = Table(title=f"Search: {query!r} (source={source})", show_lines=False)
+    summary = Table(title=f"Search: {query!r} (source={source}, mode={mode})", show_lines=False)
     summary.add_column("#", style="cyan", width=3)
     summary.add_column("Score", style="green", width=7)
     summary.add_column("Source", style="magenta", width=7)
@@ -65,27 +65,31 @@ def run_search(
     search_config: SearchConfig,
     limit: int | None = None,
     source: str = "all",
+    mode: Literal["dense", "sparse"] = "dense",
 ) -> None:
     hits = api.search(
         query,
+        mode=mode,
         search_config=search_config,
         limit=limit,
         query_filter=_build_filter(source),
     )
-    _render_results(hits, query, source)
+    _render_results(hits, query, source, mode)
 
 
 def interactive_tui(
     api: GtnhRagApi,
     search_config: SearchConfig,
     limit: int | None = None,
+    mode: Literal["dense", "sparse"] = "dense",
 ) -> None:
     limit = limit if limit is not None else search_config.top_k
     source = "all"
     collection_name = getattr(api.vector_store, "collection_name", "Qdrant")
     console.print(
         Panel(
-            "Commands: [bold]/source all|wiki|quest[/bold], "
+            "Commands: [bold]/mode dense|sparse[/bold], "
+            "[bold]/source all|wiki|quest[/bold], "
             "[bold]/top N[/bold], [bold]/help[/bold], [bold]/exit[/bold]",
             title=f"GTNH RAG Search ({collection_name})",
             border_style="green",
@@ -94,7 +98,7 @@ def interactive_tui(
 
     while True:
         try:
-            raw = Prompt.ask(f"[bold cyan]search[/bold cyan] [{source}, top={limit}]")
+            raw = Prompt.ask(f"[bold cyan]search[/bold cyan] [{mode}, {source}, top={limit}]")
         except (KeyboardInterrupt, EOFError):
             console.print("\n[dim]Bye.[/dim]")
             break
@@ -106,10 +110,19 @@ def interactive_tui(
             break
         if text == "/help":
             console.print(
+                "  /mode dense|sparse      - switch between dense and sparse (BM25) search\n"
                 "  /source all|wiki|quest  - filter results by source\n"
                 "  /top N                  - set number of results\n"
                 "  /exit                   - exit search"
             )
+            continue
+        if text.startswith("/mode"):
+            parts = text.split(maxsplit=1)
+            if len(parts) == 2 and parts[1] in ("dense", "sparse"):
+                mode = parts[1]  # type: ignore[assignment]
+                console.print(f"[green]Search mode set to: {mode}[/green]")
+            else:
+                console.print("[red]Usage: /mode dense|sparse[/red]")
             continue
         if text.startswith("/source"):
             parts = text.split(maxsplit=1)
@@ -134,6 +147,7 @@ def interactive_tui(
             search_config=search_config,
             limit=limit,
             source=source,
+            mode=mode,
         )
 
 
@@ -147,6 +161,12 @@ def main() -> None:
         choices=("all", "wiki", "quest"),
         default="all",
         help="Filter by source.",
+    )
+    parser.add_argument(
+        "--mode",
+        choices=("dense", "sparse"),
+        default="dense",
+        help="Search mode: dense (embeddings) or sparse (BM25).",
     )
     args = parser.parse_args()
 
@@ -168,9 +188,10 @@ def main() -> None:
             search_config=cfg.search,
             limit=args.top,
             source=args.source,
+            mode=args.mode,
         )
     else:
-        interactive_tui(api, cfg.search, limit=args.top)
+        interactive_tui(api, cfg.search, limit=args.top, mode=args.mode)
 
 
 if __name__ == "__main__":

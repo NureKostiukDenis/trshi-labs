@@ -1,9 +1,10 @@
 from typing import Any
 
 from qdrant_client import QdrantClient as RawQdrantClient
-from qdrant_client.models import Filter, SearchParams
+from qdrant_client.models import Filter, SearchParams, SparseVector
 
 from src.config import QdrantConfig, SearchConfig, get_qdrant_client
+from src.index.vectorization import SPARSE_VECTOR_NAME
 
 
 class QdrantClient:
@@ -35,4 +36,23 @@ class QdrantClient:
             limit=limit if limit is not None else sc.top_k,
             score_threshold=sc.score_threshold,
             search_params=SearchParams(hnsw_ef=sc.hnsw_ef, exact=sc.exact),
+        ).points
+
+    def sparse_search(
+        self,
+        sparse_vector: SparseVector,
+        *,
+        using: str = SPARSE_VECTOR_NAME,
+        search_config: SearchConfig | None = None,
+        limit: int | None = None,
+        query_filter: Filter | None = None,
+    ) -> list[Any]:
+        """Query Qdrant using a BM25 sparse vector against the named sparse index."""
+        sc = search_config or SearchConfig()
+        return self.client.query_points(
+            collection_name=self.collection_name,
+            query=sparse_vector,
+            using=using,
+            query_filter=query_filter,
+            limit=limit if limit is not None else sc.top_k,
         ).points
