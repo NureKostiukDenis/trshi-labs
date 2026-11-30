@@ -42,13 +42,15 @@
 
 \section{Пошук top-5}
 
-Для перевірки роботи пошукового індексу через TUI-обгортку src/search.py для обраної моделі \texttt{BAAI/bge-base-en-v1.5} виконано серію тестових запитів у режимі top-5. За результатами перевірки всі потрібні релевантні чанки успішно знаходяться в перших 5 результатах видачі.
+Для перевірки роботи оновленого пошукового індексу (після переходу на токенне чанкування з перекриттям) через TUI-обгортку src/search.py для обраної моделі \texttt{BAAI/bge-base-en-v1.5} виконано серію з п'яти тестових запитів у режимі top-5.
 
-Нижче наведено використані запити для кожного тестового прогону:
+Нижче наведено використані запити та спостереження для кожного тестового прогону:
 \begin{dashlist}[wide]
-    \item \textbf{Прогін 1 (див. рис.~\ref{fig:top5-test-1}):} запит <<How many parallels per voltage tier does the Thermic Heating Device provide and what is it useful for?>>;
-    \item \textbf{Прогін 2 (див. рис.~\ref{fig:top5-test-2}):} запит <<Why does the mining level shown in the NEI Tool Materials tab differ from the extruder and smeltery tabs?>>;
-    \item \textbf{Прогін 3 (див. рис.~\ref{fig:top5-test-3}):} запит <<Does a Ball of Moss repair a completely broken Tinkers Construct tool?>>.
+    \item \textbf{Прогін 1 (див. рис.~\ref{fig:top5-test-1}):} запит <<How many parallels per voltage tier does the Thermic Heating Device provide and what is it useful for?>> -- релевантна відповідь присутня у топ-5 на \textbf{2-му місці}, супутню таблицю знайдено коректно.
+    \item \textbf{Прогін 2 (див. рис.~\ref{fig:top5-test-2}):} запит <<Why does the mining level shown in the NEI Tool Materials tab differ from the extruder and smeltery tabs?>> -- релевантний чанк знаходиться у топ-5 на \textbf{2-му місці}.
+    \item \textbf{Прогін 3 (див. рис.~\ref{fig:top5-test-3}):} запит <<Does a Ball of Moss repair a completely broken Tinkers Construct tool?>> -- цільового чанку з відповіддю у топ-5 \textbf{немає}; видача містить лише загальний опис того, що таке Ball of Moss та як працюють базові механіки ремонту, оскільки потрібне правило є короткою приміткою всередині іншого квесту.
+    \item \textbf{Прогін 4 (див. рис.~\ref{fig:top5-test-4}):} запит <<How to get aluminum in LV tier ?>> -- релевантні чанки знаходяться у топ-5 на \textbf{1-му та 2-му місцях}; система повернула детальний опис отримання алюмінію на етапі LV одразу з обох джерел -- книги квестів та вікі.
+    \item \textbf{Прогін 5 (див. рис.~\ref{fig:top5-test-5}):} запит <<Which tier I need to get a bee that produces: magnesium, iron?>> -- у топ-5 \textbf{відсутній} релевантний чанк зі статті вікі, натомість повернуто квест, у якому вимагається отримати відповідну бджолу. Пошук спрацював занадто дослівно за згадками ресурсів і бджіл, не піднявши узагальнений довідник із тирами виведення.
 \end{dashlist}
 
 \begin{figure}[H]
@@ -60,38 +62,50 @@
 
 \begin{figure}[H]
     \centering
-    \paddedimage[width=1\textwidth]{test_2-Tinkers Tools.png}
+    \paddedimage[width=1\textwidth]{test_2-Tincker Tools NEI.png}
     \caption{Тестовий прогін 2}
     \label{fig:top5-test-2}
 \end{figure}
 
 \begin{figure}[H]
     \centering
-    \paddedimage[width=1\textwidth]{test_3-Flint and Steel.png}
+    \paddedimage[width=1\textwidth]{test_3-Ball of Moss.png}
     \caption{Тестовий прогін 3}
     \label{fig:top5-test-3}
 \end{figure}
 
-\section{Тестування за набором}
-
-Оцінювання якості пошуку проводилося скриптом tests/eval\_retrieval.py на підготовленому наборі tests/eval-set.jsonl (15 запитів) із розрахунком метрик Recall@5, Recall@10 та MRR@10. Для обох порівнюваних моделей використовувалися однакові параметри векторизації та пошуку в Qdrant (нормалізація векторів, метрика \texttt{cosine}, параметри HNSW-індексу, порожня інструкція запиту \texttt{query\_instruction} й обмеження \texttt{top\_k=10}), змінювалася лише сама модель ембедингів.
-
-За результатами тестування (див. рис.~\ref{fig:eval-bge-v15} та рис.~\ref{fig:eval-bge-v3}) обидві моделі показали однакові підсумкові показники повноти (Recall@5 = 93.33\%, Recall@10 = 100.00\%), проте промах у топ-5 (\texttt{R@5 MISS}) припав на різні запити:
-\begin{dashlist}[wide]
-    \item \textbf{eval-10 для BAAI/bge-base-en-v1.5:} запит стосується оптимального рівня заповнення вихідного люка в Bacterial Vat (\textit{<<What is the optimal output hatch fill percentage for maximum growth and productivity in the Bacterial Vat?>>}). У цільовому чанку (\texttt{Bacterial Vat > Overview}, 1228 символів) перші близько 280 символів займають метадані інфобокса включно з довгим GitHub-посиланням, далі йде опис бактерій, Biolab і радіації, а ключова фраза про \textit{50\% capacity} міститься лише в самому кінці тексту. Через зміщення фокусу на початок чанку та наявність інших чанків про Bacterial Vat цей фрагмент опинився за межами топ-5 (але в межах топ-10).
-    \item \textbf{eval-05 для BAAI/bge-m3:} запит перевіряє, чи ремонтує Ball of Moss повністю зламаний інструмент Tinkers Construct (\textit{<<Does a Ball of Moss repair a completely broken Tinkers Construct tool?>>}). Цільовий чанк походить із квесту \texttt{Tier05Steam > Flint and Steel}, де основний текст і списки предметів стосуються крафту кресала та подорожі в Nether, а потрібне правило згадане лише як побічна примітка з двох речень. Багатомовна модель \texttt{BAAI/bge-m3} у чистому dense-пошуку вище проранжувала профільні статті про ремонт Tinkers Tools, тоді як спеціалізована англомовна \texttt{BAAI/bge-base-en-v1.5} точніше виділила конкретне формулювання з примітки.
-\end{dashlist}
-
 \begin{figure}[H]
     \centering
-    \paddedimage[width=1\textwidth]{BGE-v1.5-test.png}
-    \caption{Тестовий прогін BAAI/bge-base-en-v1.5}
-    \label{fig:eval-bge-v15}
+    \paddedimage[width=1\textwidth]{test_4-Aluminium Alloy.png}
+    \caption{Тестовий прогін 4}
+    \label{fig:top5-test-4}
 \end{figure}
 
 \begin{figure}[H]
     \centering
-    \paddedimage[width=1\textwidth]{BGE-v3-test.png}
-    \caption{Тестовий прогін BAAI/bge-m3}
-    \label{fig:eval-bge-v3}
+    \paddedimage[width=1\textwidth]{test_5-Iron bees.png}
+    \caption{Тестовий прогін 5}
+    \label{fig:top5-test-5}
+\end{figure}
+
+\textbf{Висновок за результатами тестування top-5:} після оновлення формування індексу пошук упевнено знаходить у перших двох позиціях видачі релевантні фрагменти (включно з таблицями та комбінованими відповідями з вікі й квестів) для прямих фактологічних запитів (прогони 1, 2, 4). Водночас прогони 3 і 5 показали обмеження чистого векторного пошуку: релевантний чанк може не потрапити до топ-5, якщо потрібний факт є побічною приміткою у тематично іншому квесті (Ball of Moss) або коли запит потребує багатокрокового зіставлення сутностей (ресурс $\rightarrow$ вид бджоли $\rightarrow$ тир), де ембединг-модель реагує занадто буквально на збіг окремих термінів. Підвищити точність у таких випадках можна за рахунок гібридного пошуку (BM25 + dense), додавання етапу переранжування (reranking) або переформулювання запиту перед пошуком.
+
+\section{Тестування за набором}
+
+Оцінювання якості пошуку проводилося скриптом tests/eval\_retrieval.py на підготовленому наборі tests/eval-set.jsonl (15 запитів) із розрахунком метрик Recall@5, Recall@10 та MRR@10. Для оцінювання використовувалися параметри векторизації та пошуку в Qdrant з config/pipeline.toml (L2-нормалізація векторів, метрика \texttt{cosine}, параметри HNSW-індексу \texttt{m=16}, \texttt{ef\_construct=64}, \texttt{hnsw\_ef=128}, порожня інструкція запиту \texttt{query\_instruction} та обмеження \texttt{top\_k=10}).
+
+На оновленому індексі (токенне чанкування до 512 токенів з \texttt{overlap=64} та видалення зовнішніх посилань) для основної моделі \texttt{BAAI/bge-base-en-v1.5} отримано такі результати (див. рис.~\ref{fig:eval-bge-v15-new}): 7 запитів знайдено на 1-му місці (\texttt{eval-01}, \texttt{eval-03}, \texttt{eval-04}, \texttt{eval-06}, \texttt{eval-07}, \texttt{eval-13}, \texttt{eval-15}), 4 запити -- на 2-му (\texttt{eval-02}, \texttt{eval-08}, \texttt{eval-09}, \texttt{eval-11}), по одному запиту -- на 3-му (\texttt{eval-12}), 5-му (\texttt{eval-14}), 6-му (\texttt{eval-05}) та 10-му (\texttt{eval-10}). Підсумкові метрики склали: \textbf{Recall@5 = 86,67\%}, \textbf{Recall@10 = 100,00\%}, \textbf{MRR@10 = 0,6533}.
+
+Аналіз кожного параметра оцінювання та гіпотези щодо отриманих значень:
+\begin{dashlist}[wide]
+    \item \textbf{Recall@5 = 86,67\% (13 із 15 запитів):} високий базовий рівень, однак два запити (\texttt{eval-05} -- ранг 6 та \texttt{eval-10} -- ранг 10) вийшли за межі топ-5. \textit{Гіпотези:} у \texttt{eval-05} (\texttt{Tier05Steam > Flint and Steel}) правило про Ball of Moss є побічною приміткою з двох речень у квесті про крафт кресала, тому профільні статті про ремонт Tinkers Tools отримали вищу подібність; у \texttt{eval-10} (\texttt{Bacterial Vat > Overview}) ключова деталь про \textit{50\% capacity} розташована наприкінці чанку після інфобокса та загального опису, а після переходу на дрібніші токенні чанки інші розділи цієї ж статті (\texttt{Output Hatch}, \texttt{Automation}) виявилися вужче сфокусованими на вихідному люку й витіснили \texttt{Overview} на 10-те місце. Подібна конкуренція сусідніх табличних чанків проявилася і в \texttt{eval-14} (\texttt{GT Tools}, ранг 5).
+    \item \textbf{Recall@10 = 100,00\% (15 із 15 запитів):} усі еталонні чанки гарантовано потрапляють у першу десятку видачі без жодного повного промаху. \textit{Гіпотези:} цьому сприяє поєднання чистої підготовки корпусу (видалення вікі-розмітки й URL, збагачення квестів назвами предметів із \texttt{nesql}, контекстні префікси \texttt{[Назва > Розділ]}), токенного чанкування в межах \texttt{512} токенів з \texttt{overlap=64} (відсутнє приховане обрізання тексту при кодуванні), достатнього параметру пошуку \texttt{hnsw\_ef=128} для корпусу ~10 тис. векторів та доброї відповідності англомовної моделі \texttt{BAAI/bge-base-en-v1.5} лексиці GTNH.
+    \item \textbf{MRR@10 = 0,6533:} у середньому перший релевантний чанк розташовується між 1-ю та 2-ю позиціями, що є хорошим результатом для чистого dense-пошуку, але нижчим за ідеальні 0,85--0,90. \textit{Гіпотези:} хоча майже половина запитів (7 із 15, переважно лаконічні квести) має ранг 1, чотири запити на 2-му місці дають внесок лише 0,5 замість 1,0 через конкуренцію суміжних чанків тієї самої статті (яку додатково підсилює перекриття \texttt{overlap=64} токени), а три віддаленіші ранги (\texttt{eval-14} -- 5, \texttt{eval-05} -- 6, \texttt{eval-10} -- 10) суттєво тягнуть середнє вниз.
+\end{dashlist}
+
+\begin{figure}[H]
+    \centering
+    \paddedimage[width=1\textwidth]{new_BGE-v1.5-test.png}
+    \caption{Результати тестування BAAI/bge-base-en-v1.5 на оновленому індексі}
+    \label{fig:eval-bge-v15-new}
 \end{figure}
