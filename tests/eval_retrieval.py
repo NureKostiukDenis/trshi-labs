@@ -1,14 +1,16 @@
+import argparse
 import json
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from rich.console import Console
 from rich.table import Table
 
 from src.config import load_config
-from src.index.sentece_indexig import encode_query, load_model
+from src.index.sentece_indexig import load_model
 from src.index.vectorization import QdrantVectorizer
+from src.search.api import GtnhRagApi
 from src.search.vector.api import VectorDBProtocol
 from src.search.vector.qdrant import QdrantClient
 
@@ -67,12 +69,24 @@ def compute_mrr_at_k(results: list[QueryEvalResult], k: int = 10) -> float:
 def evaluate_retrieval(
     eval_path: Path = DEFAULT_EVAL_PATH,
     top_k: int = 10,
-    vector_store: VectorDBProtocol | None = None,
+    *,
+    mode: Literal["dense", "sparse"] = "dense",
+    api: GtnhRagApi | None = None,
 ) -> list[QueryEvalResult]:
-    """Run all eval queries against the vector DB and record the rank of each relevant chunk."""
+    """Run all eval queries through GtnhRagApi and record the rank of each relevant chunk."""
     cfg = load_config()
-    model = load_model(cfg.index.model_name, device=cfg.index.device)
-    store: VectorDBProtocol = vector_store or QdrantClient(cfg.qdrant)
+    if api is None:
+        model = load_model(cfg.index.model_name, device=cfg.index.device)
+        vector_store: VectorDBProtocol = QdrantClient(cfg.qdrant)
+        rag_api = GtnhRagApi(
+            vector_store=vector_store,
+            persistent_db=None,
+            embedding_model=model,
+            default_search_config=cfg.search,
+            normalize_embeddings=cfg.index.normalize_embeddings,
+        )
+    else:
+        rag_api = api
 
     records = load_eval_set(eval_path)
     results: list[QueryEvalResult] = []
@@ -82,12 +96,12 @@ def evaluate_retrieval(
         expected = rec["relevant_chunk"]
         expected_id = QdrantVectorizer.generate_point_id(expected)
 
-        vector = encode_query(
-            model,
+        hits = rag_api.search(
             query,
-            query_instruction=cfg.search.query_instruction,
+            mode=mode,
+            search_config=cfg.search,
+            limit=top_k,
         )
-        hits = store.search(vector, search_config=cfg.search, limit=top_k)
 
         found_rank: int | None = None
         for idx, hit in enumerate(hits, start=1):
@@ -110,10 +124,14 @@ def evaluate_retrieval(
     return results
 
 
-def print_eval_report(results: list[QueryEvalResult]) -> None:
+def print_eval_report(
+    results: list[QueryEvalResult],
+    *,
+    mode: str = "dense",
+) -> None:
     """Render per-query ranks and aggregate Recall@5 / Recall@10 / MRR@10."""
     console = Console()
-    table = Table(title="Retrieval Evaluation (Recall@5 / Recall@10)")
+    table = Table(title=f"Retrieval Evaluation ({mode}) — Recall@5 / Recall@10")
     table.add_column("ID", style="cyan")
     table.add_column("Source", style="magenta")
     table.add_column("Expected Title", style="white")
@@ -133,6 +151,7 @@ def print_eval_report(results: list[QueryEvalResult]) -> None:
     r10_score = compute_recall_at_k(results, 10)
     mrr_score = compute_mrr_at_k(results, 10)
     console.print(
+        f"[bold]Mode:[/bold] {mode} | "
         f"[bold]Total queries:[/bold] {len(results)} | "
         f"[bold green]Recall@5:[/bold green] {r5_score:.2%} | "
         f"[bold green]Recall@10:[/bold green] {r10_score:.2%} | "
@@ -141,8 +160,19 @@ def print_eval_report(results: list[QueryEvalResult]) -> None:
 
 
 def main() -> None:
-    results = evaluate_retrieval(DEFAULT_EVAL_PATH, top_k=20)
-    print_eval_report(results)
+    parser = argparse.ArgumentParser(description="Evaluate GTNH RAG retrieval via GtnhRagApi.")
+    parser.add_argument("--eval-path", type=Path, default=DEFAULT_EVAL_PATH, help="Path to eval JSONL.")
+    parser.add_argument("--top", type=int, default=20, help="Top-K results to retrieve per query.")
+    parser.add_argument(
+        "--mode",
+        choices=("dense", "sparse"),
+        default="dense",
+        help="Search mode: dense (embeddings) or sparse (BM25).",
+    )
+    args = parser.parse_args()
+
+    results = evaluate_retrieval(args.eval_path, top_k=args.top, mode=args.mode)
+    print_eval_report(results, mode=args.mode)
 
 
 if __name__ == "__main__":
