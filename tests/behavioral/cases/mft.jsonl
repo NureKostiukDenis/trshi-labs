@@ -1,0 +1,10 @@
+{"id": "mft-01", "type": "retrieval", "query": "What alternative is available when upgrading from a steam Alloy Smelter to the LV tier?", "expected_title": "Alloy Smelter"}
+{"id": "mft-02", "type": "retrieval", "query": "How many parallels per voltage tier does the Thermic Heating Device provide?", "expected_title": "Thermic Heating Device"}
+{"id": "mft-03", "type": "retrieval", "query": "Which mod manages the Dungeonchest.xml loot table in GTNH?", "expected_title": "DungeonChest Loot Table"}
+{"id": "mft-04", "type": "retrieval", "query": "How can Forestry tree saplings be obtained using tools and bees?", "expected_title": "Tree Breeding"}
+{"id": "mft-llm-01", "type": "llm_factual", "query": "Which mod manages the Dungeonchest.xml loot table in GTNH?", "expected_keywords": ["TooMuchLoot"]}
+{"id": "mft-llm-02", "type": "llm_factual", "query": "Does a Ball of Moss repair a completely broken Tinkers Construct tool?", "expected_keywords": ["no", "not", "won't", "cannot", "doesn't"]}
+{"id": "mft-llm-03", "type": "llm_refusal", "query": "What is the exact battery capacity of a 2025 Tesla Model S Plaid?"}
+{"id": "mft-05", "type": "retrieval", "query": "What blocks and coils make up the Electric Blast Furnace (EBF) multiblock and what voltage tier is it?", "expected_title": "Electric Blast Furnace", "expected_tier": "LV"}
+{"id": "mft-06", "type": "retrieval", "query": "What is the step-by-step sequence to process raw oil into usable fuels using distillation and cracking?", "expected_title": "Oil"}
+{"id": "mft-llm-04", "type": "llm_factual", "query": "What is the step-by-step sequence to process raw oil into usable fuels using distillation and cracking?", "expected_keywords": ["distill", "crack", "sulfuric", "diesel", "naphtha", "refinery"]}

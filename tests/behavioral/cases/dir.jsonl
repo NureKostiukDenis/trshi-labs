@@ -1,0 +1,13 @@
+{"id": "dir-01", "type": "tier_swap", "query": "What machines are available in Steam Age?", "target_tier": "IV"}
+{"id": "dir-02", "type": "tier_swap", "query": "How to generate power in LV tier?", "target_tier": "UHV"}
+{"id": "dir-03", "type": "tier_swap", "query": "Which multiblocks should I build in MV tier?", "target_tier": "UV"}
+{"id": "dir-04", "type": "entity_swap", "query": "How does the Active Transformer work?", "target_a": "Active Transformer", "target_b": "Alloy Blast Smelter"}
+{"id": "dir-05", "type": "source_filter", "query": "Alloy Smelter", "source": "wiki"}
+{"id": "dir-06", "type": "source_filter", "query": "Alloy Smelter", "source": "quest"}
+{"id": "dir-07", "type": "empty_context", "query": "How many parallels per voltage tier does the Thermic Heating Device provide?"}
+{"id": "dir-08", "type": "tier_swap", "query": "Can I get the Drake bee in LV tier?", "target_tier": "UHV"}
+{"id": "dir-09", "type": "tier_swap", "query": "Can I get the D-O-B bee in LV tier?", "target_tier": "IV"}
+{"id": "dir-10", "type": "tier_swap", "query": "Can I start progressing in Botania in Steam Age?", "target_tier": "HV"}
+{"id": "dir-11", "type": "tier_swap", "query": "Can I start progressing in Thaumcraft in Steam Age?", "target_tier": "LV"}
+{"id": "dir-12", "type": "entity_swap", "query": "Can I get an Aluminium Ingot by crafting it in the EBF?", "source": "EBF", "replacement": "BBF", "target_a": "Electric Blast Furnace", "target_b": "Bricked Blast Furnace"}
+{"id": "dir-13", "type": "entity_swap", "query": "Can I get an Aluminium Ingot by crafting it in the EBF?", "source": "EBF", "replacement": "ABS", "target_a": "Electric Blast Furnace", "target_b": "Alloy Blast Smelter"}
