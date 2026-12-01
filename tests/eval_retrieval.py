@@ -7,162 +7,241 @@ from typing import Any, Literal
 from rich.console import Console
 from rich.table import Table
 
-from src.config import load_config
+from src.config import PipelineConfig, load_config
 from src.index.sentece_indexig import load_model
-from src.index.vectorization import QdrantVectorizer
+from src.llm.api import LlmApi
 from src.search.api import GtnhRagApi
+from src.search.persistentdb.postgress import PostgresDB
 from src.search.vector.api import VectorDBProtocol
 from src.search.vector.qdrant import QdrantClient
+from tests.eval_strategies import ScenarioController, ScenarioEvalResult
 
 DEFAULT_EVAL_PATH = Path("tests/eval-set.jsonl")
+DEFAULT_GOLD_PATH = Path("tests/gold-set.jsonl")
+
+EVAL_SETS: dict[str, Path] = {
+    "eval": DEFAULT_EVAL_PATH,
+    "gold": DEFAULT_GOLD_PATH,
+}
 
 
-@dataclass
-class QueryEvalResult:
-    """Evaluation outcome for a single query against Qdrant."""
+@dataclass(frozen=True)
+class ExecutedQuery:
+    """Output of Stage 1 (query execution): raw API response paired with its test record and scenario."""
 
     eval_id: str
     scenario: str
     query: str
-    expected_source: str
-    expected_title: str
-    rank: int | None
-
-    @property
-    def hit_at_5(self) -> bool:
-        return self.rank is not None and self.rank <= 5
-
-    @property
-    def hit_at_10(self) -> bool:
-        return self.rank is not None and self.rank <= 10
+    record: dict[str, Any]
+    response: Any
 
 
 def load_eval_set(eval_path: Path = DEFAULT_EVAL_PATH) -> list[dict[str, Any]]:
-    """Load query -> relevant_chunk records from JSONL."""
+    """Load test records from a JSONL file."""
     return [json.loads(line) for line in eval_path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
-def is_matching_chunk(
-    hit_payload: dict[str, Any],
-    expected_chunk: dict[str, Any],
-) -> bool:
-    """Check whether a retrieved Qdrant payload matches the expected relevant chunk."""
-    return QdrantVectorizer.generate_point_id(hit_payload) == QdrantVectorizer.generate_point_id(expected_chunk)
-
-
-def compute_recall_at_k(results: list[QueryEvalResult], k: int) -> float:
-    """Compute Recall@K (fraction of queries with the relevant chunk in top-K)."""
-    if not results:
-        return 0.0
-    hits = sum(1 for r in results if r.rank is not None and r.rank <= k)
-    return hits / len(results)
-
-
-def compute_mrr_at_k(results: list[QueryEvalResult], k: int = 10) -> float:
-    """Compute Mean Reciprocal Rank@K."""
-    if not results:
-        return 0.0
-    total_rr = sum(1.0 / r.rank for r in results if r.rank is not None and r.rank <= k)
-    return total_rr / len(results)
-
-
-def evaluate_retrieval(
-    eval_path: Path = DEFAULT_EVAL_PATH,
-    top_k: int = 10,
+def prepare_rag_api(
+    cfg: PipelineConfig,
     *,
-    mode: Literal["dense", "sparse", "hybrid"] = "dense",
-    api: GtnhRagApi | None = None,
-) -> list[QueryEvalResult]:
-    """Run all eval queries through GtnhRagApi and record the rank of each relevant chunk."""
-    cfg = load_config()
-    if api is None:
-        model = load_model(cfg.index.model_name, device=cfg.index.device)
-        vector_store: VectorDBProtocol = QdrantClient(cfg.qdrant)
-        rag_api = GtnhRagApi(
-            vector_store=vector_store,
-            persistent_db=None,
-            embedding_model=model,
-            default_search_config=cfg.search,
-            normalize_embeddings=cfg.index.normalize_embeddings,
-        )
-    else:
-        rag_api = api
-
-    records = load_eval_set(eval_path)
-    results: list[QueryEvalResult] = []
-
-    for rec in records:
-        query = str(rec["query"])
-        expected = rec["relevant_chunk"]
-        expected_id = QdrantVectorizer.generate_point_id(expected)
-
-        hits = rag_api.search(
-            query,
-            mode=mode,
-            search_config=cfg.search,
-            limit=top_k,
-        )
-
-        found_rank: int | None = None
-        for idx, hit in enumerate(hits, start=1):
-            payload = hit.payload or {}
-            if hit.id == expected_id or is_matching_chunk(payload, expected):
-                found_rank = idx
-                break
-
-        results.append(
-            QueryEvalResult(
-                eval_id=str(rec["id"]),
-                scenario=str(rec.get("scenario", "")),
-                query=query,
-                expected_source=str(expected.get("source", "")),
-                expected_title=str(expected.get("title", "")),
-                rank=found_rank,
-            )
-        )
-
-    return results
-
-
-def print_eval_report(
-    results: list[QueryEvalResult],
-    *,
-    mode: str = "dense",
-) -> None:
-    """Render per-query ranks and aggregate Recall@5 / Recall@10 / MRR@10."""
-    console = Console()
-    table = Table(title=f"Retrieval Evaluation ({mode}) — Recall@5 / Recall@10")
-    table.add_column("ID", style="cyan")
-    table.add_column("Source", style="magenta")
-    table.add_column("Expected Title", style="white")
-    table.add_column("Rank", justify="right")
-    table.add_column("R@5", justify="center")
-    table.add_column("R@10", justify="center")
-
-    for r in results:
-        rank_str = str(r.rank) if r.rank is not None else "-"
-        r5 = "[green]OK[/green]" if r.hit_at_5 else "[red]MISS[/red]"
-        r10 = "[green]OK[/green]" if r.hit_at_10 else "[red]MISS[/red]"
-        table.add_row(r.eval_id, r.expected_source, r.expected_title, rank_str, r5, r10)
-
-    console.print(table)
-
-    r5_score = compute_recall_at_k(results, 5)
-    r10_score = compute_recall_at_k(results, 10)
-    mrr_score = compute_mrr_at_k(results, 10)
-    console.print(
-        f"[bold]Mode:[/bold] {mode} | "
-        f"[bold]Total queries:[/bold] {len(results)} | "
-        f"[bold green]Recall@5:[/bold green] {r5_score:.2%} | "
-        f"[bold green]Recall@10:[/bold green] {r10_score:.2%} | "
-        f"[bold cyan]MRR@10:[/bold cyan] {mrr_score:.4f}"
+    with_llm: bool = False,
+    max_chunks: int = 5,
+) -> GtnhRagApi:
+    """Preparation step: initialize GtnhRagApi with vector store, embeddings, and optional DB/LLM."""
+    model = load_model(cfg.index.model_name, device=cfg.index.device)
+    vector_store: VectorDBProtocol = QdrantClient(cfg.qdrant)
+    persistent_db = PostgresDB(cfg.db) if with_llm else None
+    llm_api = LlmApi(max_chunks=max_chunks) if with_llm else None
+    return GtnhRagApi(
+        vector_store=vector_store,
+        persistent_db=persistent_db,
+        embedding_model=model,
+        llm_api=llm_api,
+        default_search_config=cfg.search,
+        normalize_embeddings=cfg.index.normalize_embeddings,
     )
 
 
+def execute_queries(
+    records: list[dict[str, Any]],
+    api: GtnhRagApi,
+    *,
+    cfg: PipelineConfig,
+    execution_type: Literal["search", "rag"] = "search",
+    mode: Literal["dense", "sparse", "hybrid"] = "dense",
+    limit: int = 10,
+    scenario_override: str | None = None,
+) -> list[ExecutedQuery]:
+    """Stage 1: Execute every query against GtnhRagApi without running scenario evaluation logic."""
+    executed: list[ExecutedQuery] = []
+
+    for rec in records:
+        eval_id = str(rec["id"])
+        query = str(rec["query"])
+        scenario = scenario_override or str(rec["scenario"])
+
+        if execution_type == "rag":
+            response: Any = api.rag(
+                query,
+                retrieval_mode=mode,
+                search_config=cfg.search,
+                limit=limit,
+            )
+        else:
+            response = api.search(
+                query,
+                mode=mode,
+                search_config=cfg.search,
+                limit=limit,
+            )
+
+        executed.append(
+            ExecutedQuery(
+                eval_id=eval_id,
+                scenario=scenario,
+                query=query,
+                record=rec,
+                response=response,
+            )
+        )
+
+    return executed
+
+
+def evaluate_executed_queries(
+    executed_queries: list[ExecutedQuery],
+    controller: ScenarioController | None = None,
+) -> list[ScenarioEvalResult]:
+    """Stage 2: Evaluate executed query responses via ScenarioController (strategy-agnostic)."""
+    ctrl = controller or ScenarioController()
+    return [
+        ctrl.evaluate(
+            item.response,
+            item.scenario,
+            record=item.record,
+            eval_id=item.eval_id,
+            query=item.query,
+        )
+        for item in executed_queries
+    ]
+
+
+def compute_summary_metrics(results: list[ScenarioEvalResult]) -> dict[str, float]:
+    """Compute generic aggregate metrics across unified ScenarioEvalResult items."""
+    if not results:
+        return {"pass_rate": 0.0}
+
+    total = len(results)
+    summary: dict[str, float] = {
+        "pass_rate": sum(1 for r in results if r.passed) / total,
+    }
+
+    aggregate_keys = (
+        ("hit_at_5", "Recall@5"),
+        ("hit_at_10", "Recall@10"),
+        ("rr_at_10", "MRR@10"),
+        ("all_facts_present", "Facts"),
+        ("in_order", "Order"),
+        ("citations_valid", "Citations"),
+        ("refusal_detected", "Refusal"),
+    )
+    for key, label in aggregate_keys:
+        vals = [r.metrics[key] for r in results if key in r.metrics]
+        if vals:
+            summary[label] = sum(float(v) for v in vals) / len(vals)
+
+    return summary
+
+
+def print_scenario_report(
+    results: list[ScenarioEvalResult],
+    *,
+    dataset_name: str,
+    mode: str,
+) -> None:
+    """Render a unified Rich table and aggregate summary from ScenarioEvalResult items."""
+    console = Console()
+    table = Table(title=f"Evaluation Report ({dataset_name} | {mode})")
+    table.add_column("ID", style="cyan")
+    table.add_column("Scenario", style="magenta")
+    table.add_column("Strategy", style="blue")
+    table.add_column("Metrics", style="white")
+    table.add_column("Status", justify="center")
+    table.add_column("Details", style="white")
+
+    for r in results:
+        status_str = "[bold green]PASS[/bold green]" if r.passed else "[bold red]FAIL[/bold red]"
+        metrics_str = str(r.metrics.get("summary", "-"))
+        table.add_row(r.eval_id, r.scenario, r.strategy_name, metrics_str, status_str, r.details or "-")
+
+    console.print(table)
+
+    summary = compute_summary_metrics(results)
+    parts = [
+        f"[bold]Set:[/bold] {dataset_name}",
+        f"[bold]Mode:[/bold] {mode}",
+        f"[bold]Total:[/bold] {len(results)}",
+        f"[bold green]Pass:[/bold green] {summary['pass_rate']:.2%}",
+    ]
+    for label, value in summary.items():
+        if label == "pass_rate":
+            continue
+        formatted = f"{value:.4f}" if label.startswith("MRR") else f"{value:.2%}"
+        parts.append(f"[bold cyan]{label}:[/bold cyan] {formatted}")
+
+    console.print(" | ".join(parts))
+
+
+def run_evaluation(
+    eval_path: Path,
+    *,
+    dataset_name: str = "eval",
+    mode: Literal["dense", "sparse", "hybrid"] = "dense",
+    limit: int = 10,
+    execution_type: Literal["search", "rag"] = "search",
+    scenario_override: str | None = None,
+    api: GtnhRagApi | None = None,
+    controller: ScenarioController | None = None,
+) -> list[ScenarioEvalResult]:
+    """Orchestrate Preparation -> Stage 1 (Query Execution) -> Stage 2 (Scenario Evaluation)."""
+    cfg = load_config()
+    records = load_eval_set(eval_path)
+    rag_api = api or prepare_rag_api(cfg, with_llm=(execution_type == "rag"), max_chunks=limit)
+
+    executed = execute_queries(
+        records,
+        rag_api,
+        cfg=cfg,
+        execution_type=execution_type,
+        mode=mode,
+        limit=limit,
+        scenario_override=scenario_override,
+    )
+    return evaluate_executed_queries(executed, controller=controller)
+
+
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Evaluate GTNH RAG retrieval via GtnhRagApi.")
-    parser.add_argument("--eval-path", type=Path, default=DEFAULT_EVAL_PATH, help="Path to eval JSONL.")
-    parser.add_argument("--top", type=int, default=20, help="Top-K results to retrieve per query.")
+    parser = argparse.ArgumentParser(description="Orchestrate GTNH RAG query execution and scenario evaluation.")
+    parser.add_argument(
+        "--set",
+        dest="eval_set",
+        choices=tuple(EVAL_SETS.keys()),
+        default="eval",
+        help="Evaluation set to run: 'eval' (retrieval) or 'gold' (RAG answer scenarios).",
+    )
+    parser.add_argument(
+        "--eval-path",
+        type=Path,
+        default=None,
+        help="Optional custom path to eval JSONL (overrides --set default path).",
+    )
+    parser.add_argument("--top", type=int, default=20, help="Top-K results to retrieve per query (retrieval set).")
+    parser.add_argument(
+        "--max-chunks",
+        type=int,
+        default=5,
+        help="Max context chunks passed to LLM per query (gold set).",
+    )
     parser.add_argument(
         "--mode",
         choices=("dense", "sparse", "hybrid"),
@@ -171,8 +250,18 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    results = evaluate_retrieval(args.eval_path, top_k=args.top, mode=args.mode)
-    print_eval_report(results, mode=args.mode)
+    eval_path = args.eval_path or EVAL_SETS[args.eval_set]
+    is_gold = args.eval_set == "gold"
+
+    results = run_evaluation(
+        eval_path,
+        dataset_name=args.eval_set,
+        mode=args.mode,
+        limit=args.max_chunks if is_gold else args.top,
+        execution_type="rag" if is_gold else "search",
+        scenario_override=None if is_gold else "retrieval",
+    )
+    print_scenario_report(results, dataset_name=args.eval_set, mode=args.mode)
 
 
 if __name__ == "__main__":

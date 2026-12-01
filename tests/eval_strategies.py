@@ -1,0 +1,390 @@
+from abc import ABC, abstractmethod
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from typing import Any, ClassVar
+
+from src.index.vectorization import QdrantVectorizer
+from src.llm.api import LlmApi
+from src.search.api import RagResponse
+
+REFUSAL_MARKERS: tuple[str, ...] = (
+    "недостатньо контексту",
+    "немає інформації",
+    "відсутня інформація",
+    "не містить",
+    "не можу відповісти",
+    "не знайдено",
+    "не згадується",
+    "відсутні дані",
+    "does not contain",
+    "not enough information",
+    "insufficient context",
+    "no information",
+    "cannot answer",
+    "can't answer",
+    "not mentioned",
+    "not found",
+    "unable to answer",
+)
+
+
+def is_refusal_answer(answer: str) -> bool:
+    """Return True if the answer explicitly refuses due to missing/insufficient context."""
+    lowered = answer.lower()
+    return any(marker in lowered for marker in REFUSAL_MARKERS)
+
+
+def extract_must_containts(record: dict[str, Any]) -> list[str]:
+    """Read required immutable facts from a test record (supports must_containts / must_contains / must_contain)."""
+    raw = (
+        record.get("must_containts")
+        if "must_containts" in record
+        else record.get("must_contains")
+        if "must_contains" in record
+        else record.get("must_contain")
+    )
+    if not raw:
+        return []
+    return [str(item).strip() for item in raw if str(item).strip()]
+
+
+def is_matching_chunk(hit_payload: dict[str, Any], expected_chunk: dict[str, Any]) -> bool:
+    """Check whether a retrieved Qdrant payload matches the expected relevant chunk."""
+    return QdrantVectorizer.generate_point_id(hit_payload) == QdrantVectorizer.generate_point_id(expected_chunk)
+
+
+@dataclass(frozen=True)
+class AnswerCheckResult:
+    """Detailed breakdown of checking an answer for required facts, mention order, and citations."""
+
+    must_containts: tuple[str, ...]
+    matched: tuple[str, ...]
+    missing: tuple[str, ...]
+    positions: tuple[int | None, ...]
+    all_facts_present: bool
+    in_order: bool
+    has_citations: bool
+    cited_ids: tuple[int, ...]
+    invalid_citations: tuple[int, ...]
+
+    @property
+    def citations_valid(self) -> bool:
+        return self.has_citations and not self.invalid_citations
+
+    @property
+    def passed(self) -> bool:
+        return self.all_facts_present and self.in_order and self.citations_valid
+
+
+def check_answer(
+    answer: str,
+    must_containts: Sequence[str],
+    *,
+    num_sources: int | None = None,
+    check_order: bool = True,
+) -> AnswerCheckResult:
+    """Search an answer for required immutable facts, verify their mention order, and check citations."""
+    facts = tuple(str(item).strip() for item in must_containts if str(item).strip())
+    answer_lower = answer.lower()
+
+    matched: list[str] = []
+    missing: list[str] = []
+    positions: list[int | None] = []
+
+    for fact in facts:
+        pos = answer_lower.find(fact.lower())
+        if pos != -1:
+            matched.append(fact)
+            positions.append(pos)
+        else:
+            missing.append(fact)
+            positions.append(None)
+
+    all_facts_present = len(missing) == 0
+
+    if not check_order or len(facts) <= 1:
+        in_order = True
+    elif not all_facts_present:
+        in_order = False
+    else:
+        cursor = 0
+        in_order = True
+        for fact in facts:
+            needle = fact.lower()
+            pos = answer_lower.find(needle, cursor)
+            if pos == -1:
+                in_order = False
+                break
+            cursor = pos + len(needle)
+
+    cited_ids = tuple(LlmApi.extract_cited_ids(answer))
+    has_citations = len(cited_ids) > 0
+    if num_sources is not None:
+        valid_ids = set(range(1, num_sources + 1))
+        invalid_citations = tuple(LlmApi.find_invalid_citations(answer, valid_ids))
+    else:
+        invalid_citations = ()
+
+    return AnswerCheckResult(
+        must_containts=facts,
+        matched=tuple(matched),
+        missing=tuple(missing),
+        positions=tuple(positions),
+        all_facts_present=all_facts_present,
+        in_order=in_order,
+        has_citations=has_citations,
+        cited_ids=cited_ids,
+        invalid_citations=invalid_citations,
+    )
+
+
+@dataclass(frozen=True)
+class ScenarioEvalResult:
+    """Unified output dataclass returned by every evaluation scenario strategy."""
+
+    eval_id: str
+    scenario: str
+    strategy_name: str
+    query: str
+    passed: bool
+    metrics: dict[str, Any] = field(default_factory=dict)
+    details: str = ""
+
+
+class EvalScenarioStrategy(ABC):
+    """Base Strategy interface for evaluating a query response under a scenario."""
+
+    name: ClassVar[str]
+
+    @classmethod
+    def supports(cls, scenario: str) -> bool:
+        """Return True if this strategy handles the given scenario name."""
+        return scenario == cls.name
+
+    @abstractmethod
+    def evaluate(
+        self,
+        response: Any,
+        scenario: str,
+        **kwargs: Any,
+    ) -> ScenarioEvalResult:
+        """Evaluate a query response for the given scenario and return a unified ScenarioEvalResult."""
+
+
+class RetrievalScenarioStrategy(EvalScenarioStrategy):
+    """Evaluates retrieval hits against an expected relevant_chunk (Rank, R@5, R@10, MRR@10)."""
+
+    name: ClassVar[str] = "retrieval"
+
+    def evaluate(
+        self,
+        response: Any,
+        scenario: str,
+        **kwargs: Any,
+    ) -> ScenarioEvalResult:
+        record: dict[str, Any] = kwargs.get("record", {})
+        eval_id = str(kwargs.get("eval_id", record.get("id", "")))
+        query = str(kwargs.get("query", record.get("query", "")))
+        expected: dict[str, Any] = kwargs.get("relevant_chunk") or record.get("relevant_chunk", {})
+
+        hits: Sequence[Any] = response if isinstance(response, Sequence) else ()
+        expected_id = QdrantVectorizer.generate_point_id(expected) if expected else None
+
+        found_rank: int | None = None
+        for idx, hit in enumerate(hits, start=1):
+            payload = getattr(hit, "payload", None) or {}
+            hit_id = getattr(hit, "id", None)
+            if (expected_id is not None and hit_id == expected_id) or (
+                expected and is_matching_chunk(payload, expected)
+            ):
+                found_rank = idx
+                break
+
+        hit_at_5 = found_rank is not None and found_rank <= 5
+        hit_at_10 = found_rank is not None and found_rank <= 10
+        rr_at_10 = (1.0 / found_rank) if hit_at_10 and found_rank is not None else 0.0
+
+        rank_str = str(found_rank) if found_rank is not None else "-"
+        expected_title = str(expected.get("title", ""))
+        expected_source = str(expected.get("source", ""))
+
+        return ScenarioEvalResult(
+            eval_id=eval_id,
+            scenario=scenario,
+            strategy_name=self.name,
+            query=query,
+            passed=hit_at_10,
+            metrics={
+                "rank": found_rank,
+                "hit_at_5": hit_at_5,
+                "hit_at_10": hit_at_10,
+                "rr_at_10": rr_at_10,
+                "summary": f"Rank={rank_str} | R@5={'OK' if hit_at_5 else 'MISS'} | R@10={'OK' if hit_at_10 else 'MISS'}",
+            },
+            details=f"{expected_source}: {expected_title}".strip(": "),
+        )
+
+
+class AnswerFactsScenarioStrategy(EvalScenarioStrategy):
+    """Evaluates a RAG answer for required immutable facts (must_containts), mention order, and citations."""
+
+    name: ClassVar[str] = "answer_facts"
+
+    def evaluate(
+        self,
+        response: Any,
+        scenario: str,
+        **kwargs: Any,
+    ) -> ScenarioEvalResult:
+        record: dict[str, Any] = kwargs.get("record", {})
+        eval_id = str(kwargs.get("eval_id", record.get("id", "")))
+        query = str(kwargs.get("query", record.get("query", "")))
+        must_containts = kwargs.get("must_containts")
+        if must_containts is None:
+            must_containts = extract_must_containts(record)
+        check_order = bool(kwargs.get("check_order", record.get("check_order", True)))
+
+        if isinstance(response, RagResponse):
+            answer = response.answer
+            num_sources: int | None = len(response.hits)
+        else:
+            answer = str(response)
+            num_sources = kwargs.get("num_sources")
+
+        check = check_answer(
+            answer,
+            must_containts,
+            num_sources=num_sources,
+            check_order=check_order,
+        )
+
+        total_facts = len(check.must_containts)
+        facts_str = f"{len(check.matched)}/{total_facts}" if total_facts else "-"
+        order_str = "-" if total_facts <= 1 else ("OK" if check.in_order else "MISS")
+        if check.citations_valid:
+            unique_ids = ",".join(str(cid) for cid in dict.fromkeys(check.cited_ids))
+            cit_str = f"OK [{unique_ids}]"
+        elif check.invalid_citations:
+            bad_ids = ",".join(str(cid) for cid in check.invalid_citations)
+            cit_str = f"INVALID [{bad_ids}]"
+        else:
+            cit_str = "MISS"
+
+        details = f"Missing: {', '.join(check.missing)}" if check.missing else "-"
+
+        return ScenarioEvalResult(
+            eval_id=eval_id,
+            scenario=scenario,
+            strategy_name=self.name,
+            query=query,
+            passed=check.passed,
+            metrics={
+                "all_facts_present": check.all_facts_present,
+                "in_order": check.in_order,
+                "citations_valid": check.citations_valid,
+                "has_citations": check.has_citations,
+                "cited_ids": check.cited_ids,
+                "invalid_citations": check.invalid_citations,
+                "matched": check.matched,
+                "missing": check.missing,
+                "summary": f"Facts={facts_str} | Order={order_str} | Cit={cit_str}",
+            },
+            details=details,
+        )
+
+
+class RefusalScenarioStrategy(EvalScenarioStrategy):
+    """Evaluates negative/out-of-dataset queries where the model must refuse without invalid citations."""
+
+    name: ClassVar[str] = "refusal"
+
+    def evaluate(
+        self,
+        response: Any,
+        scenario: str,
+        **kwargs: Any,
+    ) -> ScenarioEvalResult:
+        record: dict[str, Any] = kwargs.get("record", {})
+        eval_id = str(kwargs.get("eval_id", record.get("id", "")))
+        query = str(kwargs.get("query", record.get("query", "")))
+
+        if isinstance(response, RagResponse):
+            answer = response.answer
+            num_sources: int | None = len(response.hits)
+        else:
+            answer = str(response)
+            num_sources = kwargs.get("num_sources")
+
+        refusal_detected = is_refusal_answer(answer)
+        cited_ids = tuple(LlmApi.extract_cited_ids(answer))
+        if num_sources is not None:
+            invalid_citations = tuple(LlmApi.find_invalid_citations(answer, set(range(1, num_sources + 1))))
+        else:
+            invalid_citations = ()
+        citations_valid = not invalid_citations
+        passed = refusal_detected and citations_valid
+
+        refusal_str = "OK" if refusal_detected else "NO REFUSAL"
+        cit_str = (
+            f"INVALID [{','.join(str(c) for c in invalid_citations)}]"
+            if invalid_citations
+            else ("-" if not cited_ids else f"OK [{','.join(str(c) for c in dict.fromkeys(cited_ids))}]")
+        )
+
+        return ScenarioEvalResult(
+            eval_id=eval_id,
+            scenario=scenario,
+            strategy_name=self.name,
+            query=query,
+            passed=passed,
+            metrics={
+                "refusal_detected": refusal_detected,
+                "citations_valid": citations_valid,
+                "cited_ids": cited_ids,
+                "invalid_citations": invalid_citations,
+                "summary": f"Refusal={refusal_str} | Cit={cit_str}",
+            },
+            details="-" if passed else "Expected refusal due to missing context",
+        )
+
+
+# Registry of available scenario strategy classes for convenient extension.
+SCENARIO_STRATEGIES: list[type[EvalScenarioStrategy]] = [
+    RetrievalScenarioStrategy,
+    RefusalScenarioStrategy,
+    AnswerFactsScenarioStrategy,
+]
+
+
+class ScenarioController:
+    """Strategy controller dispatching (response, scenario, **kwargs) to a registered EvalScenarioStrategy."""
+
+    def __init__(
+        self,
+        strategies: Sequence[type[EvalScenarioStrategy]] = SCENARIO_STRATEGIES,
+        *,
+        default_strategy: type[EvalScenarioStrategy] = AnswerFactsScenarioStrategy,
+    ) -> None:
+        self._strategies: list[EvalScenarioStrategy] = [cls() for cls in strategies]
+        self._default_strategy: EvalScenarioStrategy = default_strategy()
+
+    def register(self, strategy_cls: type[EvalScenarioStrategy]) -> None:
+        """Register an additional scenario strategy class at runtime."""
+        self._strategies.append(strategy_cls())
+
+    def resolve(self, scenario: str) -> EvalScenarioStrategy:
+        """Select the first strategy supporting the given scenario, falling back to default_strategy."""
+        for strategy in self._strategies:
+            if strategy.supports(scenario):
+                return strategy
+        return self._default_strategy
+
+    def evaluate(
+        self,
+        response: Any,
+        scenario: str,
+        **kwargs: Any,
+    ) -> ScenarioEvalResult:
+        """Run the matching scenario strategy on a query response and return ScenarioEvalResult."""
+        strategy = self.resolve(scenario)
+        return strategy.evaluate(response, scenario, **kwargs)
