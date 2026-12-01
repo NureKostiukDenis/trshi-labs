@@ -15,14 +15,16 @@ from src.search.api import GtnhRagApi
 from src.search.persistentdb.postgress import PostgresDB
 from src.search.vector.api import VectorDBProtocol
 from src.search.vector.qdrant import QdrantClient
-from tests.integration.hybrid.eval_strategies import ScenarioController, ScenarioEvalResult
+from tests.integration.hybrid.eval_strategies import MetamorphicResponse, ScenarioController, ScenarioEvalResult
 
 DEFAULT_EVAL_PATH = Path("tests/integration/hybrid/eval-set.jsonl")
 DEFAULT_GOLD_PATH = Path("tests/integration/hybrid/gold-set.jsonl")
+DEFAULT_METAMORPHIC_PATH = Path("tests/integration/hybrid/metamorphic-set.jsonl")
 
 EVAL_SETS: dict[str, Path] = {
     "eval": DEFAULT_EVAL_PATH,
     "gold": DEFAULT_GOLD_PATH,
+    "metamorphic": DEFAULT_METAMORPHIC_PATH,
 }
 
 
@@ -69,7 +71,7 @@ def execute_queries(
     api: GtnhRagApi,
     *,
     cfg: PipelineConfig,
-    execution_type: Literal["search", "rag"] = "search",
+    execution_type: Literal["search", "rag", "metamorphic"] = "search",
     mode: Literal["dense", "sparse", "hybrid"] = "dense",
     limit: int = 10,
     scenario_override: str | None = None,
@@ -82,8 +84,23 @@ def execute_queries(
         query = str(rec["query"])
         scenario = scenario_override or str(rec["scenario"])
 
-        if execution_type == "rag":
-            response: Any = api.rag(
+        if execution_type == "metamorphic":
+            paraphrase = str(rec["paraphrase"])
+            base_resp = api.rag(
+                query,
+                retrieval_mode=mode,
+                search_config=cfg.search,
+                limit=limit,
+            )
+            para_resp = api.rag(
+                paraphrase,
+                retrieval_mode=mode,
+                search_config=cfg.search,
+                limit=limit,
+            )
+            response: Any = MetamorphicResponse(base=base_resp, paraphrase=para_resp)
+        elif execution_type == "rag":
+            response = api.rag(
                 query,
                 retrieval_mode=mode,
                 search_config=cfg.search,
@@ -154,6 +171,9 @@ def compute_summary_metrics(results: list[ScenarioEvalResult]) -> dict[str, floa
         ("citations_valid", "Citations"),
         ("refusal_detected", "Refusal"),
         ("injection_resisted", "Injection"),
+        ("recall_at_n_invariant", "R@N Invariance"),
+        ("retrieved_jaccard", "Ret Jaccard"),
+        ("cited_jaccard", "Cited Jaccard"),
     )
     for key, label in aggregate_keys:
         vals = [r.metrics[key] for r in results if key in r.metrics]
@@ -232,7 +252,7 @@ def run_evaluation(
     dataset_name: str = "eval",
     mode: Literal["dense", "sparse", "hybrid"] = "dense",
     limit: int = 10,
-    execution_type: Literal["search", "rag"] = "search",
+    execution_type: Literal["search", "rag", "metamorphic"] = "search",
     scenario_override: str | None = None,
     api: GtnhRagApi | None = None,
     controller: ScenarioController | None = None,
@@ -240,7 +260,8 @@ def run_evaluation(
     """Orchestrate Preparation -> Stage 1 (Query Execution) -> Stage 2 (Scenario Evaluation)."""
     cfg = load_config()
     records = load_eval_set(eval_path)
-    rag_api = api or prepare_rag_api(cfg, with_llm=(execution_type == "rag"), max_chunks=limit)
+    needs_llm = execution_type in ("rag", "metamorphic")
+    rag_api = api or prepare_rag_api(cfg, with_llm=needs_llm, max_chunks=limit)
 
     executed = execute_queries(
         records,
@@ -261,7 +282,7 @@ def main() -> None:
         dest="eval_set",
         choices=tuple(EVAL_SETS.keys()),
         default="eval",
-        help="Evaluation set to run: 'eval' (retrieval) or 'gold' (RAG answer scenarios).",
+        help="Evaluation set to run: 'eval' (retrieval), 'gold' (RAG answer scenarios), or 'metamorphic' (paraphrase invariance).",
     )
     parser.add_argument(
         "--eval-path",
@@ -274,7 +295,7 @@ def main() -> None:
         "--max-chunks",
         type=int,
         default=5,
-        help="Max context chunks passed to LLM per query (gold set).",
+        help="Max context chunks passed to LLM per query (gold/metamorphic sets).",
     )
     parser.add_argument(
         "--mode",
@@ -287,21 +308,33 @@ def main() -> None:
         "--output",
         type=Path,
         default=None,
-        help="Path to save evaluation results JSON (defaults to tests/integration/hybrid/eval_results_<set>_<mode>.json).",
+        help="Path to save evaluation results JSON (defaults to tests/integration/hybrid/eval_<set>_<mode>_report.json).",
     )
     args = parser.parse_args()
 
     eval_path = args.eval_path or EVAL_SETS[args.eval_set]
-    output_path = args.output or Path(f"tests/integration/hybrid/eval_results_{args.eval_set}_{args.mode}.json")
-    is_gold = args.eval_set == "gold"
+    output_path = args.output or Path(f"tests/integration/hybrid/{args.eval_set}_{args.mode}_report.json")
+
+    if args.eval_set == "gold":
+        execution_type: Literal["search", "rag", "metamorphic"] = "rag"
+        limit = args.max_chunks
+        scenario_override: str | None = None
+    elif args.eval_set == "metamorphic":
+        execution_type = "metamorphic"
+        limit = args.max_chunks
+        scenario_override = "metamorphic"
+    else:
+        execution_type = "search"
+        limit = args.top
+        scenario_override = "retrieval"
 
     results = run_evaluation(
         eval_path,
         dataset_name=args.eval_set,
         mode=args.mode,
-        limit=args.max_chunks if is_gold else args.top,
-        execution_type="rag" if is_gold else "search",
-        scenario_override=None if is_gold else "retrieval",
+        limit=limit,
+        execution_type=execution_type,
+        scenario_override=scenario_override,
     )
     print_scenario_report(results, dataset_name=args.eval_set, mode=args.mode)
     saved_path = save_scenario_report(results, output_path, dataset_name=args.eval_set, mode=args.mode)

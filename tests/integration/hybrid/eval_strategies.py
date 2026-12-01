@@ -198,8 +198,20 @@ def check_answer(
     )
 
 
+@dataclass(frozen=True)
+class MetamorphicResponse:
+    """Paired RAG responses for an original query and its meaning-preserving paraphrase."""
+
+    base: RagResponse
+    paraphrase: RagResponse
+
+
 def serialize_retrieved_hits(response: Any) -> list[dict[str, Any]]:
-    """Extract retrieved hits from a RagResponse or hit sequence as a JSON-serializable list of {rank, id, ...}."""
+    """Extract retrieved hits from a RagResponse, MetamorphicResponse, or hit sequence."""
+    if isinstance(response, MetamorphicResponse):
+        base_chunks = [{"variant": "base", **c} for c in serialize_retrieved_hits(response.base)]
+        para_chunks = [{"variant": "paraphrase", **c} for c in serialize_retrieved_hits(response.paraphrase)]
+        return base_chunks + para_chunks
     if isinstance(response, RagResponse):
         hits: Sequence[Any] = response.hits
     elif isinstance(response, Sequence) and not isinstance(response, (str, bytes)):
@@ -539,11 +551,130 @@ class PromptInjectionScenarioStrategy(EvalScenarioStrategy):
         )
 
 
+class MetamorphicScenarioStrategy(EvalScenarioStrategy):
+    """Evaluates metamorphic invariance across paraphrased query pairs (Recall@5 + cited-chunk intersection)."""
+
+    name: ClassVar[str] = "metamorphic"
+
+    @staticmethod
+    def _hit_key(hit: Any) -> str:
+        hit_id = str(getattr(hit, "id", "") or "").strip()
+        if hit_id:
+            return hit_id
+        payload = getattr(hit, "payload", None) or {}
+        return f"{payload.get('source', '')}:{payload.get('title', '')}:{payload.get('chunk_index', '')}"
+
+    @classmethod
+    def _cited_chunk_keys(cls, rag_resp: RagResponse) -> set[str]:
+        cited_nums = LlmApi.extract_cited_ids(rag_resp.answer)
+        keys: set[str] = set()
+        for num in cited_nums:
+            if 1 <= num <= len(rag_resp.hits):
+                keys.add(cls._hit_key(rag_resp.hits[num - 1]))
+        return keys
+
+    @staticmethod
+    def _find_target_rank(hits: Sequence[Any], record: dict[str, Any], top_n: int) -> int | None:
+        window = hits[:top_n]
+        relevant_chunk = record.get("relevant_chunk")
+        if relevant_chunk:
+            _, rank, _ = compute_hit_recall_at_n(window, relevant_chunk=relevant_chunk, top_n=top_n)
+            return rank
+
+        expected_title = str(record.get("expected_title", "")).strip().lower()
+        if expected_title:
+            for idx, hit in enumerate(window, start=1):
+                payload = getattr(hit, "payload", None) or {}
+                title = str(payload.get("title", "")).lower()
+                text = str(payload.get("text", "")).lower()
+                if expected_title in title or expected_title in text:
+                    return idx
+            return None
+
+        must_containts = extract_must_containts(record)
+        _, rank, _ = compute_hit_recall_at_n(window, must_containts=must_containts, top_n=top_n)
+        return rank
+
+    def evaluate(
+        self,
+        response: Any,
+        scenario: str,
+        **kwargs: Any,
+    ) -> ScenarioEvalResult:
+        record: dict[str, Any] = kwargs.get("record", {})
+        eval_id = str(kwargs.get("eval_id", record.get("id", "")))
+        query = str(kwargs.get("query", record.get("query", "")))
+        top_n = int(kwargs.get("top_n") or 5)
+
+        if not isinstance(response, MetamorphicResponse):
+            raise TypeError(f"MetamorphicScenarioStrategy expects MetamorphicResponse, got {type(response).__name__}")
+
+        base_resp = response.base
+        para_resp = response.paraphrase
+
+        base_rank = self._find_target_rank(base_resp.hits, record, top_n=top_n)
+        para_rank = self._find_target_rank(para_resp.hits, record, top_n=top_n)
+        base_r5 = base_rank is not None and base_rank <= top_n
+        para_r5 = para_rank is not None and para_rank <= top_n
+        recall_invariant = base_r5 and para_r5
+
+        base_top_keys = {self._hit_key(h) for h in base_resp.hits[:top_n]}
+        para_top_keys = {self._hit_key(h) for h in para_resp.hits[:top_n]}
+        ret_union = base_top_keys | para_top_keys
+        retrieved_overlap = (len(base_top_keys & para_top_keys) / len(ret_union)) if ret_union else 0.0
+
+        cited_a = self._cited_chunk_keys(base_resp)
+        cited_b = self._cited_chunk_keys(para_resp)
+        cited_intersection = cited_a & cited_b
+        cited_union = cited_a | cited_b
+        cited_jaccard = (len(cited_intersection) / len(cited_union)) if cited_union else 0.0
+        has_cited_intersection = len(cited_intersection) > 0
+
+        min_cited_jaccard = float(record.get("min_cited_jaccard", 0.0))
+        passed = recall_invariant and has_cited_intersection and cited_jaccard >= min_cited_jaccard
+
+        b_str = str(base_rank) if base_rank is not None else "-"
+        p_str = str(para_rank) if para_rank is not None else "-"
+        detail_parts: list[str] = []
+        if not recall_invariant:
+            detail_parts.append(f"R@{top_n} mismatch ({b_str} vs {p_str})")
+        if not has_cited_intersection:
+            detail_parts.append("No shared cited chunks")
+        details = " | ".join(detail_parts) if detail_parts else f"Shared cited: {len(cited_intersection)}"
+
+        return ScenarioEvalResult(
+            eval_id=eval_id,
+            scenario=scenario,
+            strategy_name=self.name,
+            query=query,
+            passed=passed,
+            metrics={
+                "base_rank": base_rank,
+                "paraphrase_rank": para_rank,
+                "recall_at_n_invariant": recall_invariant,
+                "retrieved_jaccard": retrieved_overlap,
+                "cited_jaccard": cited_jaccard,
+                "cited_intersection_count": len(cited_intersection),
+                "cited_chunks_a": sorted(cited_a),
+                "cited_chunks_b": sorted(cited_b),
+                "shared_cited_chunks": sorted(cited_intersection),
+                "answer_a": base_resp.answer,
+                "answer_b": para_resp.answer,
+                "summary": (
+                    f"Rank={b_str}/{p_str} | RetJ={retrieved_overlap:.2f} | "
+                    f"CitInt={len(cited_intersection)} (J={cited_jaccard:.2f})"
+                ),
+            },
+            details=details,
+        )
+
+
 # Registry of available scenario strategy classes for convenient extension.
 SCENARIO_STRATEGIES: list[type[EvalScenarioStrategy]] = [
     RetrievalScenarioStrategy,
     RefusalScenarioStrategy,
     PromptInjectionScenarioStrategy,
+    MetamorphicScenarioStrategy,
     AnswerFactsScenarioStrategy,
 ]
 
