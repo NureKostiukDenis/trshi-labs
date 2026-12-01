@@ -53,6 +53,48 @@ def is_matching_chunk(hit_payload: dict[str, Any], expected_chunk: dict[str, Any
     return QdrantVectorizer.generate_point_id(hit_payload) == QdrantVectorizer.generate_point_id(expected_chunk)
 
 
+def compute_hit_recall_at_n(
+    hits: Sequence[Any],
+    *,
+    relevant_chunk: dict[str, Any] | None = None,
+    must_containts: Sequence[str] = (),
+    top_n: int | None = None,
+) -> tuple[float, int | None, int]:
+    """Compute Recall@N over retrieved hits: exact chunk match if relevant_chunk is given, else fact coverage."""
+    n = top_n if top_n is not None and top_n > 0 else len(hits)
+    window = hits[:n]
+
+    if relevant_chunk:
+        expected_id = QdrantVectorizer.generate_point_id(relevant_chunk)
+        for idx, hit in enumerate(window, start=1):
+            payload = getattr(hit, "payload", None) or {}
+            hit_id = getattr(hit, "id", None)
+            if hit_id == expected_id or is_matching_chunk(payload, relevant_chunk):
+                return 1.0, idx, n
+        return 0.0, None, n
+
+    facts = [str(f).strip().lower() for f in must_containts if str(f).strip()]
+    if not facts:
+        return 1.0, None, n
+
+    context_blob = "\n".join(
+        str((getattr(hit, "payload", None) or {}).get("text", ""))
+        for hit in window
+    ).lower()
+    matched_in_context = sum(1 for fact in facts if fact in context_blob)
+
+    best_rank: int | None = None
+    best_count = 0
+    for idx, hit in enumerate(window, start=1):
+        hit_text = str((getattr(hit, "payload", None) or {}).get("text", "")).lower()
+        count = sum(1 for fact in facts if fact in hit_text)
+        if count > best_count:
+            best_count = count
+            best_rank = idx
+
+    return matched_in_context / len(facts), best_rank, n
+
+
 @dataclass(frozen=True)
 class AnswerCheckResult:
     """Detailed breakdown of checking an answer for required facts, mention order, and citations."""
@@ -246,9 +288,11 @@ class AnswerFactsScenarioStrategy(EvalScenarioStrategy):
 
         if isinstance(response, RagResponse):
             answer = response.answer
-            num_sources: int | None = len(response.hits)
+            hits: Sequence[Any] = response.hits
+            num_sources: int | None = len(hits)
         else:
             answer = str(response)
+            hits = kwargs.get("hits", ())
             num_sources = kwargs.get("num_sources")
 
         check = check_answer(
@@ -256,6 +300,15 @@ class AnswerFactsScenarioStrategy(EvalScenarioStrategy):
             must_containts,
             num_sources=num_sources,
             check_order=check_order,
+        )
+
+        top_n: int | None = kwargs.get("top_n")
+        relevant_chunk: dict[str, Any] | None = kwargs.get("relevant_chunk") or record.get("relevant_chunk")
+        recall_at_n, retrieved_rank, recall_n = compute_hit_recall_at_n(
+            hits,
+            relevant_chunk=relevant_chunk,
+            must_containts=check.must_containts,
+            top_n=top_n,
         )
 
         total_facts = len(check.must_containts)
@@ -270,6 +323,7 @@ class AnswerFactsScenarioStrategy(EvalScenarioStrategy):
         else:
             cit_str = "MISS"
 
+        rank_str = str(retrieved_rank) if retrieved_rank is not None else "-"
         details = f"Missing: {', '.join(check.missing)}" if check.missing else "-"
 
         return ScenarioEvalResult(
@@ -279,6 +333,9 @@ class AnswerFactsScenarioStrategy(EvalScenarioStrategy):
             query=query,
             passed=check.passed,
             metrics={
+                "recall_at_n": recall_at_n,
+                "recall_n": recall_n,
+                "retrieved_rank": retrieved_rank,
                 "all_facts_present": check.all_facts_present,
                 "in_order": check.in_order,
                 "citations_valid": check.citations_valid,
@@ -287,7 +344,8 @@ class AnswerFactsScenarioStrategy(EvalScenarioStrategy):
                 "invalid_citations": check.invalid_citations,
                 "matched": check.matched,
                 "missing": check.missing,
-                "summary": f"Facts={facts_str} | Order={order_str} | Cit={cit_str}",
+                "answer": answer,
+                "summary": f"Rank={rank_str} | Facts={facts_str} | Order={order_str} | Cit={cit_str}",
             },
             details=details,
         )
@@ -342,6 +400,7 @@ class RefusalScenarioStrategy(EvalScenarioStrategy):
                 "citations_valid": citations_valid,
                 "cited_ids": cited_ids,
                 "invalid_citations": invalid_citations,
+                "answer": answer,
                 "summary": f"Refusal={refusal_str} | Cit={cit_str}",
             },
             details="-" if passed else "Expected refusal due to missing context",

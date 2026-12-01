@@ -1,6 +1,7 @@
 import argparse
 import json
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
@@ -34,6 +35,7 @@ class ExecutedQuery:
     query: str
     record: dict[str, Any]
     response: Any
+    top_n: int | None = None
 
 
 def load_eval_set(eval_path: Path = DEFAULT_EVAL_PATH) -> list[dict[str, Any]]:
@@ -102,6 +104,7 @@ def execute_queries(
                 query=query,
                 record=rec,
                 response=response,
+                top_n=limit,
             )
         )
 
@@ -121,6 +124,7 @@ def evaluate_executed_queries(
             record=item.record,
             eval_id=item.eval_id,
             query=item.query,
+            top_n=item.top_n,
         )
         for item in executed_queries
     ]
@@ -135,6 +139,11 @@ def compute_summary_metrics(results: list[ScenarioEvalResult]) -> dict[str, floa
     summary: dict[str, float] = {
         "pass_rate": sum(1 for r in results if r.passed) / total,
     }
+
+    recall_n_vals = [r.metrics["recall_at_n"] for r in results if "recall_at_n" in r.metrics]
+    if recall_n_vals:
+        n_val = next((int(r.metrics["recall_n"]) for r in results if "recall_n" in r.metrics), len(recall_n_vals))
+        summary[f"Recall@{n_val}"] = sum(float(v) for v in recall_n_vals) / len(recall_n_vals)
 
     aggregate_keys = (
         ("hit_at_5", "Recall@5"),
@@ -190,6 +199,30 @@ def print_scenario_report(
         parts.append(f"[bold cyan]{label}:[/bold cyan] {formatted}")
 
     console.print(" | ".join(parts))
+
+
+def save_scenario_report(
+    results: list[ScenarioEvalResult],
+    output_path: Path,
+    *,
+    dataset_name: str,
+    mode: str,
+) -> Path:
+    """Persist structured evaluation results and aggregate summary to a JSON file."""
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "dataset": dataset_name,
+        "mode": mode,
+        "total": len(results),
+        "summary": compute_summary_metrics(results),
+        "results": [asdict(r) for r in results],
+    }
+    output_path.write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2, default=str) + "\n",
+        encoding="utf-8",
+    )
+    return output_path
 
 
 def run_evaluation(
@@ -248,9 +281,17 @@ def main() -> None:
         default="dense",
         help="Search mode: dense (embeddings), sparse (BM25), or hybrid (RRF).",
     )
+    parser.add_argument(
+        "-o",
+        "--output",
+        type=Path,
+        default=None,
+        help="Path to save evaluation results JSON (defaults to tests/eval_results_<set>_<mode>.json).",
+    )
     args = parser.parse_args()
 
     eval_path = args.eval_path or EVAL_SETS[args.eval_set]
+    output_path = args.output or Path(f"tests/eval_results_{args.eval_set}_{args.mode}.json")
     is_gold = args.eval_set == "gold"
 
     results = run_evaluation(
@@ -262,6 +303,8 @@ def main() -> None:
         scenario_override=None if is_gold else "retrieval",
     )
     print_scenario_report(results, dataset_name=args.eval_set, mode=args.mode)
+    saved_path = save_scenario_report(results, output_path, dataset_name=args.eval_set, mode=args.mode)
+    Console().print(f"[bold]Saved report:[/bold] {saved_path}")
 
 
 if __name__ == "__main__":
