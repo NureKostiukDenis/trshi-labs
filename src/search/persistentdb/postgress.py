@@ -11,33 +11,64 @@ class PostgresDB:
         self.db_config = db_config
 
     @staticmethod
-    def _resolve_item_id(cursor: Any, item_id_or_name: str) -> str | None:
+    def _normalize_recipe_type(recipe_type: str | None) -> str | None:
+        if not recipe_type:
+            return None
+        cleaned = recipe_type.strip().lower()
+        if not cleaned:
+            return None
+        if any(tok in cleaned for tok in ("crafting table", "workbench", "верстак", "shaped", "shapeless")):
+            return "crafting"
+        return cleaned
+
+    @staticmethod
+    def _resolve_item_ids(
+        cursor: Any,
+        item_id_or_name: str,
+        *,
+        max_candidates: int = 5,
+    ) -> list[str]:
+        """Resolve an item ID or localized name to one or more candidate nesql item IDs (handles homonyms like Tank)."""
         key = item_id_or_name.strip()
         if not key:
-            return None
+            return []
 
         if key.startswith("i~"):
             cursor.execute("SELECT id FROM item WHERE id = %s LIMIT 1", (key,))
             row = cursor.fetchone()
-            return str(row[0]) if row else None
+            return [str(row[0])] if row else []
 
+        candidates: list[str] = []
         cursor.execute(
-            "SELECT id FROM item WHERE LOWER(localized_name) = LOWER(%s) ORDER BY LENGTH(id) LIMIT 1",
-            (key,),
+            "SELECT id FROM item WHERE LOWER(localized_name) = LOWER(%s) ORDER BY LENGTH(id) LIMIT %s",
+            (key, max_candidates),
         )
-        row = cursor.fetchone()
-        if row:
-            return str(row[0])
+        for row in cursor.fetchall():
+            cid = str(row[0])
+            if cid not in candidates:
+                candidates.append(cid)
 
-        cursor.execute(
-            "SELECT id FROM item WHERE localized_name ILIKE %s ORDER BY LENGTH(localized_name) LIMIT 1",
-            (f"%{key}%",),
-        )
-        row = cursor.fetchone()
-        return str(row[0]) if row else None
+        if len(candidates) < max_candidates:
+            cursor.execute(
+                "SELECT id FROM item WHERE localized_name ILIKE %s ORDER BY LENGTH(localized_name), LENGTH(id) LIMIT %s",
+                (f"%{key}%", max_candidates),
+            )
+            for row in cursor.fetchall():
+                cid = str(row[0])
+                if cid not in candidates:
+                    candidates.append(cid)
+                if len(candidates) >= max_candidates:
+                    break
+
+        return candidates
+
+    @classmethod
+    def _resolve_item_id(cls, cursor: Any, item_id_or_name: str) -> str | None:
+        ids = cls._resolve_item_ids(cursor, item_id_or_name, max_candidates=1)
+        return ids[0] if ids else None
 
     def get_item_details(self, item_id_or_name: str) -> ItemDetails | None:
-        """Fetch item tooltip and core metadata by nesql ID or localized name."""
+        """Fetch item tooltip, core metadata, and Thaumcraft aspects by nesql ID or localized name."""
         with get_db_connection(self.db_config) as conn:
             cursor = conn.cursor()
             item_id = self._resolve_item_id(cursor, item_id_or_name)
@@ -57,6 +88,18 @@ class PostgresDB:
             if not row:
                 return None
 
+            cursor.execute(
+                """
+                SELECT a.name, ae.amount
+                FROM aspect_entry ae
+                JOIN aspect a ON a.id = ae.aspect_id
+                WHERE ae.item_id = %s
+                ORDER BY ae.amount DESC, a.name ASC
+                """,
+                (item_id,),
+            )
+            aspects = tuple(f"{a_name} x{int(amount or 1)}" for a_name, amount in cursor.fetchall() if a_name)
+
             return ItemDetails(
                 nesql_id=str(row[0]),
                 localized_name=str(row[1] or "").strip(),
@@ -64,6 +107,7 @@ class PostgresDB:
                 internal_name=str(row[3] or ""),
                 item_damage=int(row[4] or 0),
                 tooltip=str(row[5] or "").strip(),
+                aspects=aspects,
             )
 
     def get_item_recipes(
@@ -71,16 +115,16 @@ class PostgresDB:
         item_id_or_name: str,
         *,
         limit: int = 5,
+        recipe_type: str | None = None,
     ) -> list[RecipeSummary]:
-        """Fetch up to `limit` crafting/machine recipes producing the given item."""
+        """Fetch up to `limit` crafting/machine recipes across candidate items, optionally filtered by recipe_type."""
         with get_db_connection(self.db_config) as conn:
             cursor = conn.cursor()
-            item_id = self._resolve_item_id(cursor, item_id_or_name)
-            if not item_id:
+            candidate_ids = self._resolve_item_ids(cursor, item_id_or_name, max_candidates=5)
+            if not candidate_ids:
                 return []
 
-            cursor.execute(
-                """
+            base_select = """
                 SELECT r.id, rt.type, rt.category,
                        out_i.localized_name, rio.item_outputs_value_stack_size,
                        rio.item_outputs_value_probability,
@@ -91,13 +135,30 @@ class PostgresDB:
                 JOIN recipe_item_outputs rio ON rio.recipe_id = r.id
                 JOIN item out_i ON out_i.id = rio.item_outputs_value_item_id
                 LEFT JOIN greg_tech_recipe gtr ON gtr.recipe_id = r.id
-                WHERE out_i.id = %s
-                ORDER BY (gtr.id IS NULL), COALESCE(gtr.voltage, 0) ASC
+                WHERE out_i.id = ANY(%s)
+            """
+            order_limit = """
+                ORDER BY array_position(%s::text[], out_i.id), (gtr.id IS NULL), COALESCE(gtr.voltage, 0) ASC
                 LIMIT %s
-                """,
-                (item_id, limit),
-            )
-            recipe_rows = cursor.fetchall()
+            """
+
+            norm_type = self._normalize_recipe_type(recipe_type)
+            recipe_rows: list[Any] = []
+            if norm_type:
+                pattern = f"%{norm_type}%"
+                cursor.execute(
+                    base_select + " AND (rt.type ILIKE %s OR rt.category ILIKE %s) " + order_limit,
+                    (candidate_ids, pattern, pattern, candidate_ids, limit),
+                )
+                recipe_rows = cursor.fetchall()
+
+            if not recipe_rows:
+                cursor.execute(
+                    base_select + order_limit,
+                    (candidate_ids, candidate_ids, limit),
+                )
+                recipe_rows = cursor.fetchall()
+
             if not recipe_rows:
                 return []
 
@@ -170,8 +231,8 @@ class PostgresDB:
         """Fetch mobs that drop the given item, ordered by drop probability."""
         with get_db_connection(self.db_config) as conn:
             cursor = conn.cursor()
-            item_id = self._resolve_item_id(cursor, item_id_or_name)
-            if not item_id:
+            candidate_ids = self._resolve_item_ids(cursor, item_id_or_name, max_candidates=5)
+            if not candidate_ids:
                 return []
 
             cursor.execute(
@@ -183,11 +244,11 @@ class PostgresDB:
                 JOIN mob_info mi ON mi.id = d.mob_info_id
                 JOIN mob m ON m.id = mi.mob_id
                 JOIN item i ON i.id = d.drops_item_id
-                WHERE i.id = %s
+                WHERE i.id = ANY(%s)
                 ORDER BY d.drops_probability DESC
                 LIMIT %s
                 """,
-                (item_id, limit),
+                (candidate_ids, limit),
             )
             return [
                 MobDropInfo(

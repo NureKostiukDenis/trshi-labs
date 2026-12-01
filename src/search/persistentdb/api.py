@@ -12,6 +12,7 @@ class ItemDetails:
     internal_name: str
     item_damage: int
     tooltip: str
+    aspects: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -56,6 +57,7 @@ class PersistentDBProtocol(Protocol):
         item_id_or_name: str,
         *,
         limit: int = 5,
+        recipe_type: str | None = None,
     ) -> list[RecipeSummary]: ...
 
     def get_mob_drops(

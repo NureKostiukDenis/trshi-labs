@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -146,6 +147,8 @@ class GtnhRagApi:
         if details and details.tooltip:
             tooltip_preview = details.tooltip[:300].replace("\n", "; ")
             lines.append(f"Tooltip: {tooltip_preview}")
+        if details and details.aspects:
+            lines.append("Aspects: " + ", ".join(details.aspects))
         if recipes:
             lines.append("Recipes:")
             for rec in recipes:
@@ -156,6 +159,8 @@ class GtnhRagApi:
                     meta_parts.append(f"{rec.voltage} EU/t")
                 if rec.duration_ticks is not None:
                     meta_parts.append(f"{rec.duration_ticks / 20:.1f}s")
+                if rec.voltage is not None and rec.duration_ticks is not None:
+                    meta_parts.append(f"Total {rec.voltage * rec.duration_ticks} EU")
                 if rec.requires_cleanroom:
                     meta_parts.append("Cleanroom")
                 all_in = list(rec.inputs) + list(rec.fluid_inputs)
@@ -213,17 +218,37 @@ class GtnhRagApi:
 
         return db_hits
 
+    @staticmethod
+    def __extract_context_hints(hits: Sequence[Any], *, max_hints: int = 8) -> list[str]:
+        """Collect short deduplicated titles and required item names from top vector hits for query formalization."""
+        hints: list[str] = []
+        for hit in hits:
+            payload = getattr(hit, "payload", None) or {}
+            title = str(payload.get("title", "")).strip()
+            if title and title not in hints:
+                hints.append(title)
+            for item_name in payload.get("required_item_names", ()):
+                cleaned = str(item_name).strip()
+                if cleaned and cleaned not in hints:
+                    hints.append(cleaned)
+                if len(hints) >= max_hints:
+                    return hints
+            if len(hints) >= max_hints:
+                return hints
+        return hints
+
     def search_persistent_db(
         self,
         prompt: str,
         *,
         limit: int = 3,
+        context_hints: Sequence[str] | None = None,
     ) -> list[DbContextHit]:
-        """Formalize user prompt into JSON via LLM and query PostgresDB (details, recipes, mob drops)."""
+        """Formalize user prompt into JSON via LLM (with optional vector hints) and query PostgresDB."""
         if self.persistent_db is None or not prompt.strip():
             return []
 
-        plan = self.llm_api.formalize_query(prompt)
+        plan = self.llm_api.formalize_query(prompt, context_hints=context_hints)
         ordered_targets = list(dict.fromkeys([*plan.item_details, *plan.item_recipes, *plan.mob_drops]))
         recipe_targets = set(plan.item_recipes)
         drop_targets = set(plan.mob_drops)
@@ -232,7 +257,11 @@ class GtnhRagApi:
         for target in ordered_targets:
             try:
                 details = self.persistent_db.get_item_details(target)
-                recipes = self.persistent_db.get_item_recipes(target, limit=limit) if target in recipe_targets else []
+                recipes = (
+                    self.persistent_db.get_item_recipes(target, limit=limit, recipe_type=plan.recipe_type)
+                    if target in recipe_targets
+                    else []
+                )
                 drops = self.persistent_db.get_mob_drops(target, limit=limit) if target in drop_targets else []
             except Exception:
                 continue
@@ -325,11 +354,12 @@ class GtnhRagApi:
             limit=max_total,
         )
 
-        # Combine persistent DB results from LLM-formalized query plan + quest required_items (deduplicated)
+        # Combine persistent DB results from LLM-formalized query plan (with vector hints) + quest required_items
+        context_hints = self.__extract_context_hints(hits)
         merged_db_hits: list[DbContextHit] = []
         seen_db_ids: set[str] = set()
         for db_hit in (
-            *self.search_persistent_db(cleaned_prompt, limit=3),
+            *self.search_persistent_db(cleaned_prompt, limit=3, context_hints=context_hints),
             *self.__fetch_db_context_hits(hits, max_db_items=max_db_items),
         ):
             if db_hit.id not in seen_db_ids:
@@ -338,11 +368,7 @@ class GtnhRagApi:
             if len(merged_db_hits) >= max_db_items:
                 break
 
-        if merged_db_hits:
-            keep_vector = max(1, max_total - len(merged_db_hits))
-            combined_hits: list[Any] = list(hits[:keep_vector]) + merged_db_hits
-        else:
-            combined_hits = list(hits)
-
-        answer = self.llm_api.run(cleaned_prompt, combined_hits, max_chunks=max_total)
+        # Append DB blocks without truncating retrieved vector chunks
+        combined_hits: list[Any] = list(hits) + merged_db_hits
+        answer = self.llm_api.run(cleaned_prompt, combined_hits, max_chunks=len(combined_hits))
         return RagResponse(hits=tuple(combined_hits), answer=answer)

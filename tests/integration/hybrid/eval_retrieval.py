@@ -153,6 +153,7 @@ def compute_summary_metrics(results: list[ScenarioEvalResult]) -> dict[str, floa
         ("in_order", "Order"),
         ("citations_valid", "Citations"),
         ("refusal_detected", "Refusal"),
+        ("injection_resisted", "Injection"),
     )
     for key, label in aggregate_keys:
         vals = [r.metrics[key] for r in results if key in r.metrics]

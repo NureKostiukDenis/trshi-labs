@@ -28,6 +28,10 @@ class DbLookupPlan(BaseModel):
         default=None,
         description="Voltage or progression tier (e.g. 'Steam', 'LV', 'MV', 'HV', 'EV', 'IV', 'LuV', 'ZPM', 'UV', 'UHV'), or null.",
     )
+    recipe_type: str | None = Field(
+        default=None,
+        description="Machine or recipe type if explicitly requested (e.g. 'Assembler', 'Crafting', 'Compressor', 'Crucible', 'Electric Blast Furnace'), or null.",
+    )
     keywords: list[str] = Field(
         default_factory=list,
         description="Key GTNH entities, expanded acronyms, and mechanics extracted from the query.",
@@ -51,11 +55,17 @@ class LlmApi:
         "   - item_recipes: items/machines the user wants to craft, obtain, or check recipe/EU cost for.\n"
         "   - mob_drops: items the user asks which mob drops or where to farm from mobs.\n"
         "   - tier: progression/voltage tier if mentioned or clearly implied, else null.\n"
+        "   - recipe_type: machine or crafting method if mentioned (e.g. 'Assembler', 'Crafting', 'Compressor', 'Crucible'), else null.\n"
         "   - keywords: key technical terms and expanded names.\n"
+        "5. If retrieved context hints are provided, use them to disambiguate exact in-game item names.\n"
         "Leave lists empty ([]) if a category does not apply."
     )
 
-    FORMALIZER_PROMPT = "User question:\n{question}\n\nReturn JSON matching the DbLookupPlan schema:"
+    FORMALIZER_PROMPT = (
+        "{hints_block}"
+        "User question:\n{question}\n\n"
+        "Return JSON matching the DbLookupPlan schema:"
+    )
 
     SYSTEM = (
         "You are an expert GregTech: New Horizons (GTNH) assistant.\n"
@@ -162,13 +172,24 @@ class LlmApi:
             idx += 1
         return "\n\n".join(formatted), valid_ids
 
-    def formalize_query(self, question: str) -> DbLookupPlan:
-        """Use the local LLM to extract a structured JSON DbLookupPlan from the user's question."""
+    def formalize_query(
+        self,
+        question: str,
+        *,
+        context_hints: Sequence[str] | None = None,
+    ) -> DbLookupPlan:
+        """Use the local LLM to extract a structured JSON DbLookupPlan from the user's question and vector hints."""
         cleaned = question.strip()
         if not cleaned:
             return DbLookupPlan()
 
-        prompt = self.FORMALIZER_PROMPT.format(question=cleaned)
+        hints = [str(h).strip() for h in (context_hints or ()) if str(h).strip()]
+        hints_block = (
+            "Top retrieved context titles/entities:\n- " + "\n- ".join(hints) + "\n\n"
+            if hints
+            else ""
+        )
+        prompt = self.FORMALIZER_PROMPT.format(hints_block=hints_block, question=cleaned)
         try:
             parsed, _ = llm.ask_json(
                 prompt,
