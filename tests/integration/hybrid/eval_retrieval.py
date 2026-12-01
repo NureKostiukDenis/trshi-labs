@@ -15,10 +15,10 @@ from src.search.api import GtnhRagApi
 from src.search.persistentdb.postgress import PostgresDB
 from src.search.vector.api import VectorDBProtocol
 from src.search.vector.qdrant import QdrantClient
-from tests.eval_strategies import ScenarioController, ScenarioEvalResult
+from tests.integration.hybrid.eval_strategies import ScenarioController, ScenarioEvalResult
 
-DEFAULT_EVAL_PATH = Path("tests/eval-set.jsonl")
-DEFAULT_GOLD_PATH = Path("tests/gold-set.jsonl")
+DEFAULT_EVAL_PATH = Path("tests/integration/hybrid/eval-set.jsonl")
+DEFAULT_GOLD_PATH = Path("tests/integration/hybrid/gold-set.jsonl")
 
 EVAL_SETS: dict[str, Path] = {
     "eval": DEFAULT_EVAL_PATH,
@@ -286,12 +286,12 @@ def main() -> None:
         "--output",
         type=Path,
         default=None,
-        help="Path to save evaluation results JSON (defaults to tests/eval_results_<set>_<mode>.json).",
+        help="Path to save evaluation results JSON (defaults to tests/integration/hybrid/eval_results_<set>_<mode>.json).",
     )
     args = parser.parse_args()
 
     eval_path = args.eval_path or EVAL_SETS[args.eval_set]
-    output_path = args.output or Path(f"tests/eval_results_{args.eval_set}_{args.mode}.json")
+    output_path = args.output or Path(f"tests/integration/hybrid/eval_results_{args.eval_set}_{args.mode}.json")
     is_gold = args.eval_set == "gold"
 
     results = run_evaluation(
