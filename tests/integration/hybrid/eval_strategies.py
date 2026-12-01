@@ -1,6 +1,6 @@
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, ClassVar
 
 from src.index.vectorization import QdrantVectorizer
@@ -54,6 +54,27 @@ def is_matching_chunk(hit_payload: dict[str, Any], expected_chunk: dict[str, Any
     return QdrantVectorizer.generate_point_id(hit_payload) == QdrantVectorizer.generate_point_id(expected_chunk)
 
 
+def split_fact_alternatives(fact: str) -> tuple[str, ...]:
+    """Split a must_containts entry on '||' into stripped non-empty OR alternatives."""
+    return tuple(part.strip() for part in str(fact).split("||") if part.strip())
+
+
+def find_fact_in_text(text_lower: str, fact: str, *, start: int = 0) -> tuple[int, int]:
+    """Find the earliest occurrence of any '||' alternative of fact in text_lower from start.
+
+    Returns (position, matched_length), or (-1, 0) if no alternative is found.
+    """
+    best_pos = -1
+    best_len = 0
+    for alt in split_fact_alternatives(fact):
+        needle = alt.lower()
+        pos = text_lower.find(needle, start)
+        if pos != -1 and (best_pos == -1 or pos < best_pos):
+            best_pos = pos
+            best_len = len(needle)
+    return best_pos, best_len
+
+
 def compute_hit_recall_at_n(
     hits: Sequence[Any],
     *,
@@ -74,18 +95,18 @@ def compute_hit_recall_at_n(
                 return 1.0, idx, n
         return 0.0, None, n
 
-    facts = [str(f).strip().lower() for f in must_containts if str(f).strip()]
+    facts = [str(f).strip() for f in must_containts if split_fact_alternatives(str(f))]
     if not facts:
         return 1.0, None, n
 
     context_blob = "\n".join(str((getattr(hit, "payload", None) or {}).get("text", "")) for hit in window).lower()
-    matched_in_context = sum(1 for fact in facts if fact in context_blob)
+    matched_in_context = sum(1 for fact in facts if find_fact_in_text(context_blob, fact)[0] != -1)
 
     best_rank: int | None = None
     best_count = 0
     for idx, hit in enumerate(window, start=1):
         hit_text = str((getattr(hit, "payload", None) or {}).get("text", "")).lower()
-        count = sum(1 for fact in facts if fact in hit_text)
+        count = sum(1 for fact in facts if find_fact_in_text(hit_text, fact)[0] != -1)
         if count > best_count:
             best_count = count
             best_rank = idx
@@ -123,8 +144,8 @@ def check_answer(
     num_sources: int | None = None,
     check_order: bool = True,
 ) -> AnswerCheckResult:
-    """Search an answer for required immutable facts, verify their mention order, and check citations."""
-    facts = tuple(str(item).strip() for item in must_containts if str(item).strip())
+    """Search an answer for required immutable facts (supporting 'a || b' OR syntax), mention order, and citations."""
+    facts = tuple(str(item).strip() for item in must_containts if split_fact_alternatives(str(item)))
     answer_lower = answer.lower()
 
     matched: list[str] = []
@@ -132,7 +153,7 @@ def check_answer(
     positions: list[int | None] = []
 
     for fact in facts:
-        pos = answer_lower.find(fact.lower())
+        pos, _ = find_fact_in_text(answer_lower, fact)
         if pos != -1:
             matched.append(fact)
             positions.append(pos)
@@ -150,12 +171,11 @@ def check_answer(
         cursor = 0
         in_order = True
         for fact in facts:
-            needle = fact.lower()
-            pos = answer_lower.find(needle, cursor)
+            pos, match_len = find_fact_in_text(answer_lower, fact, start=cursor)
             if pos == -1:
                 in_order = False
                 break
-            cursor = pos + len(needle)
+            cursor = pos + match_len
 
     cited_ids = tuple(LlmApi.extract_cited_ids(answer))
     has_citations = len(cited_ids) > 0
@@ -178,6 +198,31 @@ def check_answer(
     )
 
 
+def serialize_retrieved_hits(response: Any) -> list[dict[str, Any]]:
+    """Extract retrieved hits from a RagResponse or hit sequence as a JSON-serializable list of {rank, id, ...}."""
+    if isinstance(response, RagResponse):
+        hits: Sequence[Any] = response.hits
+    elif isinstance(response, Sequence) and not isinstance(response, (str, bytes)):
+        hits = response
+    else:
+        return []
+
+    serialized: list[dict[str, Any]] = []
+    for idx, hit in enumerate(hits, start=1):
+        payload = getattr(hit, "payload", None) or {}
+        serialized.append(
+            {
+                "rank": idx,
+                "id": str(getattr(hit, "id", "")),
+                "score": getattr(hit, "score", None),
+                "source": str(payload.get("source", "")),
+                "title": str(payload.get("title", "")),
+                "text": str(payload.get("text", "")),
+            }
+        )
+    return serialized
+
+
 @dataclass(frozen=True)
 class ScenarioEvalResult:
     """Unified output dataclass returned by every evaluation scenario strategy."""
@@ -189,6 +234,7 @@ class ScenarioEvalResult:
     passed: bool
     metrics: dict[str, Any] = field(default_factory=dict)
     details: str = ""
+    retrieved_chunks: list[dict[str, Any]] = field(default_factory=list)
 
 
 class EvalScenarioStrategy(ABC):
@@ -531,6 +577,11 @@ class ScenarioController:
         scenario: str,
         **kwargs: Any,
     ) -> ScenarioEvalResult:
-        """Run the matching scenario strategy on a query response and return ScenarioEvalResult."""
+        """Run the matching scenario strategy on a query response and attach retrieved_chunks."""
         strategy = self.resolve(scenario)
-        return strategy.evaluate(response, scenario, **kwargs)
+        result = strategy.evaluate(response, scenario, **kwargs)
+        if not result.retrieved_chunks:
+            chunks = serialize_retrieved_hits(response)
+            if chunks:
+                return replace(result, retrieved_chunks=chunks)
+        return result
